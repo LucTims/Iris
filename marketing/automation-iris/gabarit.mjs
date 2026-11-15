@@ -154,7 +154,8 @@ document.querySelectorAll('.bub').forEach((el) => {
   if (el.offsetLeft + el.offsetWidth > 880) el.style.left = Math.max(60, 880 - el.offsetWidth) + 'px';
 });
 const bl = $('#bl'), blMaxH = ${Math.round(cv.h)};
-for (let fs = 30; bl.offsetHeight > blMaxH && fs > 16; fs -= 1) bl.style.fontSize = fs + 'px';
+// Le titre doit tenir sur la couverture, en hauteur comme en largeur (mots longs comme « L'ÉLECTRICITÉ »).
+for (let fs = 30; (bl.offsetHeight > blMaxH || bl.scrollWidth > bl.clientWidth) && fs > 14; fs -= 1) bl.style.fontSize = fs + 'px';
 scenes.forEach((s) => { s.style.display = 'none'; });
 };
 
