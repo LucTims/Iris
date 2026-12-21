@@ -1,4 +1,5 @@
-const { chromium } = require('playwright');
+import fs from 'node:fs';
+import { chromium } from 'playwright';
 // Signe Iris : boîte 59 × 271. On le centre dans un disque, hauteur = 60 % du diamètre.
 const mark = (ring, pupil, stem) => `<circle cx="29" cy="29" r="29" fill="${ring}"/><circle cx="29" cy="29" r="15" fill="${pupil}"/><path d="M54 75 5 118l9 153h29z" fill="${stem}"/>`;
 const svg = (bg, ring, pupil, stem) => {
@@ -15,7 +16,6 @@ const V = {
 (async () => {
   const b = await chromium.launch();
   const p = await b.newPage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 });
-  const fs = require('fs');
   for (const [n, s] of Object.entries(V)) {
     fs.writeFileSync(n + '.svg', s);
     await p.setContent(`<html><body style="margin:0">${s}</body></html>`);
