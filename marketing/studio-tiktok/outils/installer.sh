@@ -2,8 +2,9 @@
 # Prépare un bac à sable vierge pour les vidéos « collage papier » : polices, grain papier, outils.
 # Usage : bash installer.sh <dossier>   (y dépose fonts/, grain.png, paper.py, mots.py)
 set -e
+ICI=$(cd "$(dirname "$0")" && pwd)
 D=${1:-$HOME/tools}; mkdir -p "$D/fonts" && cd "$D"
-cp "$(dirname "$0")"/paper.py "$(dirname "$0")"/mots.py . 2>/dev/null || true
+cp "$ICI"/paper.py "$ICI"/mots.py .
 python3 -c "
 import numpy as np
 from PIL import Image

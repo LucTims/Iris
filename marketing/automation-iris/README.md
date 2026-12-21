@@ -3,6 +3,18 @@
 Chaque jour, une idée de la banque Supabase (`automatisations.iris_idees`) devient une vidéo, envoyée sur Telegram
 (@irisboom_bot) avec deux boutons : 📅 Programmer (Buffer → TikTok, prochain 12h30 libre) ou 🔄 Refaire.
 
+Depuis décembre 2026, le pilotage se fait sur le hub Cloudflare **boombooks-hub** (dépôt LucTims/boombooks.shop,
+dossier `cloudflare-automations/`, automatisation `tiktok-iris`) :
+1. **Cron du hub, 07h00 (Lagos)** : idée suivante de la banque D1 `tiktok_idees` → `repository_dispatch` `iris-video` sur ce dépôt.
+2. **GitHub Actions `.github/workflows/iris-video.yml`** : `produire.mjs` en mode hub (`IRIS_HUB_URL`) — portrait et 3 objets
+   générés par Workers AI via `/api/iris/image`, livre dessiné en code, voix Fatou (ElevenLabs), animation `gabarit.mjs`,
+   son `son.py` ; la vidéo est publiée en release GitHub puis le hub est rappelé (`/webhook/iris-video`).
+3. **Hub** : vidéo envoyée sur Telegram (@irisboom_bot) avec 📅 Programmer / 🔄 Refaire / ⏭ Autre idée ;
+   📅 → Buffer (TikTok irisboom.online) au prochain 12h30 libre.
+
+Secrets GitHub : `ELEVENLABS_API_KEY` et `N8N_RAPPEL_SECRET` (même valeur que le secret `IRIS_SECRET` du hub).
+
+Ancienne version (n8n, abandonnée) :
 1. **n8n « Iris - 1. Vidéo du jour »** (chaque matin) : `iris_prendre_idee()` puis `repository_dispatch` `iris-video` sur ce dépôt.
 2. **GitHub Actions `.github/workflows/iris-video.yml`** : `produire.mjs` fabrique la vidéo (images ElevenLabs 1K qualité
    moyenne, détourage rembg gratuit, voix Fatou en une prise, animation `gabarit.mjs`, son `son.py`) et l'envoie à n8n.

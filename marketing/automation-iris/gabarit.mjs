@@ -52,6 +52,7 @@ body{background:var(--cobalt);-webkit-font-smoothing:antialiased}
 .tag{font-family:J;font-weight:800;font-size:30px;letter-spacing:.08em;color:var(--ink);background:var(--orange);padding:9px 18px 7px;white-space:nowrap}
 .bub{font-family:J;font-weight:800;font-size:40px;letter-spacing:.02em;color:var(--ink);background:var(--paper);padding:22px 30px 18px;border-radius:30px;line-height:1}
 .bub .tail{position:absolute;left:46px;bottom:-24px;width:0;height:0;border-left:16px solid transparent;border-right:16px solid transparent;border-top:26px solid var(--paper)}
+.livre{display:flex;align-items:center;justify-content:center;padding:40px 30px!important;font-size:44px!important;border-right:14px solid var(--paper);border-bottom:10px solid #d8d0bf;border-radius:4px 10px 10px 4px;filter:drop-shadow(10px 12px 0 rgba(0,0,0,.28))}
 #grain{position:absolute;left:0;top:0;width:1080px;height:1920px;mix-blend-mode:multiply;z-index:50}
 </style></head><body>
 
@@ -94,7 +95,7 @@ body{background:var(--cobalt);-webkit-font-smoothing:antialiased}
 <div id="s5" class="scene">
   <div id="bkW" class="abs">
     <img class="cut" src="${png('p/book.png')}" style="left:40px;top:720px;width:1000px">
-    <div id="bl" class="h" style="left:${cv.x}px;top:${cv.y}px;width:${cv.w}px;padding:18px 12px 14px;background:var(--cobalt);font-size:30px;line-height:1.05;color:var(--cream);text-align:center;white-space:normal">${esc(txt.livre)}</div>
+    <div id="bl" class="h${P.livreDessine ? ' livre' : ''}" style="left:${cv.x}px;top:${cv.y}px;width:${cv.w}px;${P.livreDessine ? `height:${cv.h}px;` : ''}padding:18px 12px 14px;background:var(--cobalt);font-size:30px;line-height:1.05;color:var(--cream);text-align:center;white-space:normal">${esc(txt.livre)}</div>
   </div>
   <div id="h5a" class="h" style="left:64px;top:200px;font-size:130px;color:var(--ink)">Avec Iris,</div>
   <div id="h5b" class="h" style="left:64px;top:340px;font-size:160px;color:var(--orange)">un livre.</div>
@@ -155,7 +156,7 @@ document.querySelectorAll('.bub').forEach((el) => {
 });
 const bl = $('#bl'), blMaxH = ${Math.round(cv.h)};
 // Le titre doit tenir sur la couverture, en hauteur comme en largeur (mots longs comme « L'ÉLECTRICITÉ »).
-for (let fs = 30; (bl.offsetHeight > blMaxH || bl.scrollWidth > bl.clientWidth) && fs > 14; fs -= 1) bl.style.fontSize = fs + 'px';
+for (let fs = parseFloat(getComputedStyle(bl).fontSize); (bl.offsetHeight > blMaxH || bl.scrollHeight > bl.clientHeight + 1 || bl.scrollWidth > bl.clientWidth) && fs > 14; fs -= 1) bl.style.setProperty('font-size', fs + 'px', 'important');
 scenes.forEach((s) => { s.style.display = 'none'; });
 };
 

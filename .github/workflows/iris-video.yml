@@ -1,14 +1,12 @@
-# Fabrique la vidéo TikTok du jour « Devine son métier ». Lancé par n8n (repository_dispatch « iris-video »)
-# avec l'idée choisie dans la banque Supabase ; à la fin, produire.mjs rappelle n8n qui l'envoie sur Telegram.
+# Fabrique la vidéo TikTok du jour « Devine son métier ». Lancé par le hub Cloudflare boombooks-hub
+# (repository_dispatch « iris-video ») avec l'idée choisie dans la banque D1. Les images viennent de Workers AI via le hub ;
+# la vidéo est publiée en release GitHub, puis produire.mjs rappelle le hub qui l'envoie sur Telegram.
 # Lancement manuel possible (onglet Actions) en collant le JSON de l'épisode.
 name: Vidéo Iris
 
 on:
   repository_dispatch:
     types: [iris-video]
-  # Essai depuis une branche (avant fusion) : modifier test-episode.json et pousser.
-  push:
-    paths: [marketing/automation-iris/test-episode.json]
   workflow_dispatch:
     inputs:
       episode:
@@ -20,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write   # publier la vidéo en release
 
 jobs:
   video:
@@ -63,11 +61,10 @@ jobs:
           OUTILS: ${{ runner.temp }}/outils
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          N8N_RAPPEL_URL: https://n8n-with-ai-assistant-qgyz.srv1928272.hstgr.cloud/webhook/iris-video-prete
-          N8N_RAPPEL_SECRET: ${{ secrets.N8N_RAPPEL_SECRET }}
-        run: |
-          if [ "${{ github.event_name }}" = push ]; then export EPISODE_JSON="$(cat marketing/automation-iris/test-episode.json)"; fi
-          node marketing/automation-iris/produire.mjs "$RUNNER_TEMP/travail"
+          IRIS_HUB_URL: https://boombooks-hub.boombooks-auto.workers.dev
+          IRIS_SECRET: ${{ secrets.N8N_RAPPEL_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: node marketing/automation-iris/produire.mjs "$RUNNER_TEMP/travail"
 
       - name: Aperçus (en cas d'échec)
         if: failure()

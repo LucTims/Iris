@@ -80,9 +80,32 @@ async function imageOpenAI(nom, prompt, aspect, ref, fichier) {
   return fichier;
 }
 
+// Images Workers AI (gratuites) servies par le hub Cloudflare boombooks-hub.
+const HUB = (process.env.IRIS_HUB_URL || '').replace(/\/$/, '');
+async function imageHub(nom, prompt, fichier) {
+  for (let essai = 1; ; essai++) {
+    const r = await fetch(`${HUB}/api/iris/image`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-iris-secret': env('IRIS_SECRET') },
+      body: JSON.stringify({ prompt, steps: 6 }),
+    });
+    const txt = await r.text();
+    if (!r.ok) {
+      if (essai < 3 && r.status >= 500) { await sleep(5000 * essai); continue; }
+      throw new Error(`hub image ${nom} → ${r.status} ${txt.slice(0, 300)}`);
+    }
+    const brut = path.join(W, 'raw', nom + '.src');
+    fs.writeFileSync(brut, Buffer.from(JSON.parse(txt).image, 'base64'));
+    run('ffmpeg', ['-v', 'error', '-y', '-i', brut, fichier]);
+    log('image', nom, 'ok (Workers AI)');
+    return fichier;
+  }
+}
+
 async function image(nom, prompt, aspect, ref) {
   const fichier = path.join(W, 'raw', nom + '.png');
   if (fs.existsSync(fichier)) return fichier;
+  if (HUB) return imageHub(nom, prompt, fichier);
   if (process.env.OPENAI_API_KEY) return imageOpenAI(nom, prompt, aspect, ref, fichier);
   const body = { model_id: 'gpt-image-2.5-sunburst', prompt, aspect_ratio: aspect, resolution: '1K', quality: 'medium' };
   if (ref) body.images = [{ type: 'inline_base64', content_base64: fs.readFileSync(ref).toString('base64'), mime_type: 'image/png' }];
@@ -204,6 +227,7 @@ async function principal() {
   const styleP = 'High-contrast studio photograph, evenly lit, plain flat light grey seamless background, sharp focus. No text anywhere.';
   log('épisode', C.episode, C.nom, C.metier, 'essai', EP.essai);
 
+  if (HUB) return principalHub(pro, styleP);
   const [portrait, bande] = await Promise.all([
     image('portrait', `Photo of ${pro}. Front view, from the waist up, confident warm smile, looking straight at the camera, `
       + `both arms visible, the whole head and shoulders inside the frame with space above the head. ${styleP}`, '1:1'),
@@ -242,11 +266,43 @@ async function principal() {
     cv = { x: Math.round(X + cw * .08), y: Math.round(Y + ch * .2), w: Math.round(cw * .84), h: Math.round(ch * .6) };
   } else log('couverture non trouvée : étiquette au centre');
 
+  return finir({ indices, cv, livreDessine: false });
+}
+
+// Mode hub : une seule photo de la personne ; le plan « avec son livre » réutilise sa découpe et un livre en papier dessiné.
+async function principalHub(pro, styleP) {
+  const objet = (p) => `Product photograph of a single object: ${p}, centered, isolated on a plain white background, `
+    + 'nothing cut off, soft even light, high contrast, sharp focus. No text, no hands, no people.';
+  const [portrait, ...objets] = await Promise.all([
+    image('portrait', `Photo of ${pro}. The person is fully and modestly dressed, the clothes (${C.tenue_en}) clearly visible, `
+      + `no bare skin on the chest or shoulders. Front view, from the waist up, the person fills most of the frame width, `
+      + `confident warm smile, looking straight at the camera, both arms visible, the whole head and shoulders inside the frame `
+      + `with a little space above the head. ${styleP}`),
+    ...C.indices.map((x, i) => image(`indice${i + 1}`, objet(x.prompt_en))),
+  ]);
+  log('détourage');
+  const py = path.join(ICI, 'images.py');
+  run('python3', [py, 'detourer', portrait, path.join(W, 'cut', 'front.png')]);
+  objets.forEach((f, i) => run('python3', [py, 'detourer', f, path.join(W, 'cut', `indice${i + 1}.png`)]));
+  const [fw, fh] = papier(path.join(W, 'cut', 'front.png'), path.join(W, 'p', 'front.png'), 1400, 9);
+  fs.copyFileSync(path.join(W, 'p', 'front.png'), path.join(W, 'p', 'book.png'));
+  const larg = [460, 440, 380], hmax = [420, 300, 380];
+  const indices = [1, 2, 3].map((i) => {
+    const [w, h] = papier(path.join(W, 'cut', `indice${i}.png`), path.join(W, 'p', `indice${i}.png`), 1100, 8);
+    return Math.round(Math.min(larg[i - 1], hmax[i - 1] * w / h));
+  });
+  // Livre tenu contre la poitrine : centré, au tiers bas du buste (personne affichée sur 1000 px de large à x 40, y 720).
+  const H = 1000 * fh / fw, bwid = 360, bhaut = 470;
+  const cv = { x: Math.round(40 + 500 - bwid / 2), y: Math.round(Math.min(720 + H * .45, 1920 - bhaut - 60)), w: bwid, h: bhaut };
+  return finir({ indices, cv, livreDessine: true });
+}
+
+async function finir({ indices, cv, livreDessine }) {
   const mots = await voix();
   const { T, son } = timeline(mots);
   const il2 = C.genre === 'f' ? 'elle' : 'il';
   fs.writeFileSync(path.join(W, 'params.json'), JSON.stringify({
-    T, indices, couv: cv,
+    T, indices, couv: cv, livreDessine,
     txt: { episode: C.episode, nom: C.nom, metier: C.metier, annees: C.annees, public: C.public, dePublic: dePublic(C.public).replace("'", '’'), ceQu: `Ce qu’${il2} sait,`,
       livre: C.titre_livre, questions: C.questions },
   }, null, 1));
@@ -273,8 +329,27 @@ const legende = () => `Devine son métier 🔎 Épisode ${C.episode} : tu avais 
 
 // Rappel à n8n : la vidéo part avec (formulaire multipart), n8n la range dans Supabase Storage et l'envoie sur Telegram.
 // Ainsi aucune clé Supabase n'est nécessaire côté GitHub.
+// Hub : la vidéo est publiée comme fichier d'une release GitHub du dépôt (URL publique gratuite pour Telegram et Buffer).
+function publierRelease(mp4) {
+  const tag = `iris-ep${C.episode}-${EP.idee_id}-${EP.essai}-${process.env.GITHUB_RUN_ID || Date.now()}`;
+  const repo = env('GITHUB_REPOSITORY');
+  run('gh', ['release', 'create', tag, `${mp4}#video.mp4`, '--repo', repo, '--prerelease',
+    '--title', `Devine son métier · épisode ${C.episode} (${C.nom})`, '--notes', 'Vidéo TikTok générée automatiquement.']);
+  return `https://github.com/${repo}/releases/download/${tag}/video.mp4`;
+}
+
 async function rappel(corps, mp4) {
   if (SANS_ENVOI) return log('rappel (non envoyé)', JSON.stringify(corps));
+  if (HUB) {
+    const video_url = mp4 ? publierRelease(mp4) : undefined;
+    const r = await fetch(`${HUB}/webhook/iris-video`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ secret: env('IRIS_SECRET'), idee_id: EP.idee_id, essai: EP.essai, video_url, ...corps }),
+    });
+    log('rappel hub', r.status);
+    if (!r.ok) throw new Error(`rappel hub → ${r.status} ${(await r.text()).slice(0, 300)}`);
+    return;
+  }
   const form = new FormData();
   for (const [k, v] of Object.entries({ secret: env('N8N_RAPPEL_SECRET'), idee_id: EP.idee_id, essai: EP.essai, ...corps })) {
     form.append(k, String(v));
