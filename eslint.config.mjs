@@ -24,7 +24,7 @@ const eslintConfig = defineConfig([
   },
   {
     // Scripts Node exécutés directement (CommonJS) : require() y est normal.
-    files: ["scripts/**/*.js"],
+    files: ["scripts/**/*.js", "marketing/**/*.js"],
     rules: {
       "@typescript-eslint/no-require-imports": "off",
     },
