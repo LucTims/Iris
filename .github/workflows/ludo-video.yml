@@ -1,0 +1,50 @@
+# Fabrique la vidéo TikTok verticale 9:16 du jour pour Marto Ludo (martoludo.online).
+# Déclenché par boombooks-hub (repository_dispatch "ludo-video") ou manuellement.
+# Mix 50/50 : format "voix" (ElevenLabs v4 Simon) ou format "asmr" (Enclave 0 crédit).
+name: Vidéo Marto Ludo
+
+on:
+  repository_dispatch:
+    types: [ludo-video]
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: 'JSON {"idee_id":1,"episode":2,"format":"asmr","essai":1,"contenu":{...}}'
+        required: true
+
+concurrency:
+  group: ludo-video
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            marketing/automation-ludo
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Installer Chromium & FFmpeg
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          npm install --no-save playwright@1.52.0 --silent
+          npx playwright install --with-deps chromium >/dev/null
+
+      - name: Générer & publier la vidéo Marto Ludo
+        env:
+          EPISODE_JSON: ${{ github.event_name == 'repository_dispatch' && toJSON(github.event.client_payload) || inputs.episode }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          LUDO_HUB_URL: https://boombooks-hub.boombooks-auto.workers.dev
+          LUDO_SECRET: ${{ secrets.N8N_RAPPEL_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node marketing/automation-ludo/produire.mjs "$RUNNER_TEMP/ludo-work"
