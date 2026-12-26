@@ -65,6 +65,7 @@ import { SIZE_PRESETS, lengthToSizeKey, modelLabel, BOOK_MODELS } from "@/lib/bo
 import type { BookSizeKey } from "@/lib/book/generationPresets";
 import { bookChargeCeiling, DEFAULT_WRITING_MODEL } from "@/lib/ai/pricing";
 import { mergeChaptersHtml, MERGED_BOOK_TITLE, isOutlineTitle } from "@/lib/book/mergeBook";
+import { applySurgicalPatch, extractIrisEditsFromText } from "@/lib/ai/surgicalPatch";
 import { useSpeechToText } from "@/hooks/useSpeechToText";
 import ReactMarkdown from "react-markdown";
 import { Coins } from "lucide-react";
@@ -1144,7 +1145,7 @@ function RedactionContent() {
           persistChatMessages([{ sender: "ai", text: chatSummaryText }]);
           void refreshWalletRef.current?.();
         } else {
-          // Plain text stream (CHAT_ONLY intent)
+          // Flux texte en direct (avec support natif des commandes <iris-edit> façon Claude !)
           const aiMessageId = Date.now() + 1;
           setMessages(prev => [...prev, {
             id: aiMessageId,
@@ -1164,13 +1165,133 @@ function RedactionContent() {
               done = doneReading;
               if (value) {
                 currentText += decoder.decode(value, { stream: true });
-                setMessages(prev => prev.map(msg => 
-                  msg.id === aiMessageId ? { ...msg, text: currentText } : msg
+                const parsed = extractIrisEditsFromText(currentText);
+                const display =
+                  parsed.visibleText ||
+                  (parsed.hasPendingEditTag ? "Application de la modification dans l'éditeur…" : "");
+                setMessages(prev => prev.map(msg =>
+                  msg.id === aiMessageId ? { ...msg, text: display } : msg
                 ));
               }
             }
-            if (currentText.trim()) {
-              persistChatMessages([{ sender: "ai", text: currentText }]);
+
+            const finalParsed = extractIrisEditsFromText(currentText);
+            let appliedMod: ChapterModificationPayload | undefined;
+
+            if (finalParsed.edits.length > 0) {
+              const firstEdit = finalParsed.edits[0];
+              const targetIndex =
+                typeof firstEdit.chapterIndex === "number" &&
+                firstEdit.chapterIndex >= 0 &&
+                firstEdit.chapterIndex < chapters.length
+                  ? firstEdit.chapterIndex
+                  : activeChapterIndex;
+              const targetChap = chapters[targetIndex] || chapters[0];
+              const previousHtml = targetChap?.content || "";
+
+              let workingHtml = previousHtml;
+              let lastBefore = "";
+              let lastAfter = "";
+              let anyApplied = false;
+
+              for (const ed of finalParsed.edits) {
+                const res = applySurgicalPatch(workingHtml, {
+                  operation: ed.operation,
+                  targetQuote: ed.targetQuote,
+                  newHtml: ed.newHtml,
+                });
+                if (res.applied) {
+                  workingHtml = res.updatedHtml;
+                  lastBefore = res.beforeHtml;
+                  lastAfter = res.afterHtml;
+                  anyApplied = true;
+                }
+              }
+
+              if (anyApplied) {
+                const shouldRenameChapter =
+                  Boolean(firstEdit.newChapterTitle) &&
+                  !/^\s*livre complet\s*$/i.test(targetChap?.title || "");
+
+                appliedMod = {
+                  chapterIndex: targetIndex,
+                  ...(targetChap?.id !== undefined && { chapterId: targetChap.id }),
+                  chapterTitle: firstEdit.newChapterTitle || targetChap?.title || `Chapitre ${targetIndex + 1}`,
+                  ...(firstEdit.newChapterTitle ? { newChapterTitle: firstEdit.newChapterTitle } : {}),
+                  summary: firstEdit.summary || "Modification appliquée en direct dans le manuscrit.",
+                  previousContent: previousHtml,
+                  newContent: workingHtml,
+                  operation: firstEdit.operation,
+                  beforeHtml: lastBefore,
+                  afterHtml: lastAfter,
+                  reviewStatus: reviewDiffMode ? "pending" : "accepted",
+                };
+
+                if (targetIndex >= 0 && targetIndex < chapters.length) {
+                  setActiveChapterIndex(targetIndex);
+                }
+
+                if (reviewDiffMode) {
+                  setPendingDiff({
+                    messageId: aiMessageId,
+                    chapterIndex: targetIndex,
+                    chapterTitle: appliedMod.chapterTitle || `Chapitre ${targetIndex + 1}`,
+                    operation: firstEdit.operation,
+                    summary: appliedMod.summary,
+                    beforeHtml: lastBefore,
+                    afterHtml: lastAfter,
+                    previousContent: previousHtml,
+                    proposedContent: workingHtml,
+                    appliedLive: false,
+                  });
+                } else {
+                  setChapters(prev => {
+                    const updated = [...prev];
+                    if (targetIndex >= 0 && targetIndex < updated.length) {
+                      locallyEditedIdsRef.current.add(updated[targetIndex].id);
+                      updated[targetIndex] = {
+                        ...updated[targetIndex],
+                        ...(shouldRenameChapter ? { title: firstEdit.newChapterTitle! } : {}),
+                        content: workingHtml,
+                      };
+                    }
+                    return updated;
+                  });
+                  setSaveStatus("saving");
+                  setPendingDiff({
+                    messageId: aiMessageId,
+                    chapterIndex: targetIndex,
+                    chapterTitle: appliedMod.chapterTitle || `Chapitre ${targetIndex + 1}`,
+                    operation: firstEdit.operation,
+                    summary: appliedMod.summary,
+                    beforeHtml: lastBefore,
+                    afterHtml: lastAfter,
+                    previousContent: previousHtml,
+                    proposedContent: workingHtml,
+                    appliedLive: true,
+                  });
+                  const scrollTarget = lastAfter || firstEdit.newChapterTitle || "";
+                  setTimeout(() => {
+                    editorRef.current?.replaceContent(workingHtml);
+                    if (scrollTarget) {
+                      setTimeout(() => editorRef.current?.scrollToText(scrollTarget), 120);
+                    }
+                  }, 60);
+                }
+              }
+            }
+
+            const finalVisible =
+              finalParsed.visibleText ||
+              (appliedMod ? appliedMod.summary : "");
+            setMessages(prev => prev.map(msg =>
+              msg.id === aiMessageId
+                ? { ...msg, text: finalVisible, ...(appliedMod ? { chapterModification: appliedMod } : {}) }
+                : msg
+            ));
+
+            if (finalVisible.trim()) {
+              persistChatMessages([{ sender: "ai", text: finalVisible }]);
             }
           }
           void refreshWalletRef.current?.();

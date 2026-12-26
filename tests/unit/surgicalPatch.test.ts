@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applySurgicalPatch } from "@/lib/ai/surgicalPatch";
+import { applySurgicalPatch, extractIrisEditsFromText } from "@/lib/ai/surgicalPatch";
 import { detectIntent } from "@/lib/ai/intent-detector";
 
 describe("applySurgicalPatch", () => {
@@ -82,5 +82,36 @@ describe("detectIntent (édition live titres & relances)", () => {
       { sender: "ai", text: "Je peux le faire." },
     ];
     expect(detectIntent("non tu n'as pas modifié", history)).toBe("MODIFY_CHAPTER");
+  });
+});
+
+describe("extractIrisEditsFromText & titres avec tiret cadratin / apostrophe courbe", () => {
+  it("remplace un titre avec tiret cadratin (—) et apostrophe courbe (’)", () => {
+    const html = `<h1>Chapitre 1 — Tu mérites mieux que ce qu’on t’a laissé croire</h1><p>Texte du chapitre.</p>`;
+    const res = applySurgicalPatch(html, {
+      operation: "replace_passage",
+      targetQuote: "Chapitre 1 — Tu mérites mieux que ce qu'on t'a laissé croire",
+      newHtml: "<h1>Chapitre 1 — Lèves Toi et Bouge</h1>",
+    });
+    expect(res.applied).toBe(true);
+    expect(res.updatedHtml).toContain("<h1>Chapitre 1 — Lèves Toi et Bouge</h1>");
+    expect(res.updatedHtml).not.toContain("<h1><h1>");
+  });
+
+  it("extrait proprement un bloc <iris-edit> du flux et nettoie le texte visible", () => {
+    const stream = `<iris-edit>{"operation":"replace_passage","targetQuote":"Chapitre 1 — Ancien","newHtml":"<h1>Chapitre 1 — Lèves Toi et Bouge</h1>","summary":"Titre mis à jour"}</iris-edit>\nLe titre du Chapitre 1 a été modifié en direct.`;
+    const parsed = extractIrisEditsFromText(stream);
+    expect(parsed.edits.length).toBe(1);
+    expect(parsed.edits[0].newHtml).toBe("<h1>Chapitre 1 — Lèves Toi et Bouge</h1>");
+    expect(parsed.visibleText).toBe("Le titre du Chapitre 1 a été modifié en direct.");
+    expect(parsed.hasPendingEditTag).toBe(false);
+  });
+
+  it("masque un bloc <iris-edit> en cours de streaming avant </iris-edit>", () => {
+    const partial = `Un instant… <iris-edit>{"operation":"replace_passage","targetQuote":"Ch`;
+    const parsed = extractIrisEditsFromText(partial);
+    expect(parsed.edits.length).toBe(0);
+    expect(parsed.hasPendingEditTag).toBe(true);
+    expect(parsed.visibleText).toBe("Un instant…");
   });
 });

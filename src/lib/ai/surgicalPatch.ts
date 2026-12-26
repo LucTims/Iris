@@ -43,15 +43,32 @@ function escapeRegExp(str: string): string {
 }
 
 /**
- * Construit une regex tolérante aux espaces multiples et aux balises HTML inline
- * intermédiaires (<strong>, <em>, <span>…) afin de retrouver une citation texte
- * à l'intérieur du HTML d'un chapitre.
+ * Construit une regex tolérante aux espaces multiples, apostrophes droites/courbes,
+ * tirets/deux-points et balises HTML inline intermédiaires (<strong>, <em>, <span>…).
  */
+function tokenToFlexiblePattern(token: string): string {
+  if (/^[:\-–—]$/.test(token)) return "(?:[:\\-–—]|&mdash;|&ndash;)";
+  let out = "";
+  for (const ch of token) {
+    if (ch === "'" || ch === "’" || ch === "‘") {
+      out += "(?:['’‘]|&#39;|&rsquo;|&apos;)";
+    } else if (ch === "-" || ch === "–" || ch === "—") {
+      out += "(?:[\\-–—:]|&mdash;|&ndash;)";
+    } else {
+      out += escapeRegExp(ch);
+    }
+  }
+  return out;
+}
+
 function findQuoteRangeInHtml(
   html: string,
   quote: string
 ): { start: number; end: number; matched: string } | null {
-  const cleanQuote = quote.replace(/\s+/g, " ").trim();
+  const cleanQuote = quote
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!cleanQuote) return null;
 
   // 1) Correspondance exacte directe
@@ -60,11 +77,11 @@ function findQuoteRangeInHtml(
     return { start: exactIdx, end: exactIdx + cleanQuote.length, matched: cleanQuote };
   }
 
-  // 2) Correspondance tolérante aux balises inline, ponctuation (: – -) et espaces
+  // 2) Correspondance tolérante aux balises inline, apostrophes courbes, tirets et espaces
   const tokens = cleanQuote.split(" ").filter(Boolean);
   if (tokens.length === 0) return null;
   const pattern = tokens
-    .map((t) => (/^[:\-–—]$/.test(t) ? "[:\\-–—]" : escapeRegExp(t)))
+    .map(tokenToFlexiblePattern)
     .join("(?:\\s|&nbsp;|<\\/?(?:strong|em|b|i|u|span|mark|a)[^>]*>)+");
 
   try {
@@ -77,12 +94,11 @@ function findQuoteRangeInHtml(
     // Regex trop longue ou invalide
   }
 
-  // 3) Si la citation est longue, tenter sur les 8 premiers mots pour localiser le paragraphe
+  // 3) Si la citation est longue, tenter sur les 8 premiers mots pour localiser le bloc
   if (tokens.length > 8) {
     const shortQuote = tokens.slice(0, 8).join(" ");
     const shortMatch = findQuoteRangeInHtml(html, shortQuote);
     if (shortMatch) {
-      // Étendre jusqu'à la fin du bloc courant (</p>, </li>, </h2>, </div>)
       const tail = html.slice(shortMatch.end);
       const closeMatch = tail.match(/^[\s\S]*?(?=<\/(?:p|li|h[1-6]|blockquote|div)>)/i);
       if (closeMatch) {
@@ -90,6 +106,19 @@ function findQuoteRangeInHtml(
         return { start: shortMatch.start, end, matched: html.slice(shortMatch.start, end) };
       }
       return shortMatch;
+    }
+  }
+
+  // 4) Repli spécial titres de chapitre ("Chapitre 1 ...", "Introduction", "Conclusion")
+  const chapPrefix = cleanQuote.match(/^(chapitre\s+\d+|introduction|conclusion|prologue|[ée]pilogue)\b/i);
+  if (chapPrefix) {
+    const prefixRe = new RegExp(
+      `<h[1-3][^>]*>\\s*${escapeRegExp(chapPrefix[1]).replace(/\s+/g, "\\s+")}[\\s\\S]*?<\\/h[1-3]>`,
+      "i"
+    );
+    const hm = prefixRe.exec(html);
+    if (hm && hm.index !== undefined) {
+      return { start: hm.index, end: hm.index + hm[0].length, matched: hm[0] };
     }
   }
 
@@ -212,5 +241,72 @@ export function applySurgicalPatch(
     updatedHtml,
     beforeHtml,
     afterHtml: cleanedNew,
+  };
+}
+
+export interface StreamIrisEditCommand {
+  operation: SurgicalOperation;
+  chapterIndex?: number;
+  targetQuote?: string;
+  newHtml: string;
+  newChapterTitle?: string;
+  summary?: string;
+}
+
+/**
+ * Extrait les blocs `<iris-edit>{...}</iris-edit>` émis par Iris dans un flux
+ * de chat en direct (façon Artifacts Claude) et renvoie le texte visible nettoyé
+ * (sans jamais afficher de balise technique ou de bloc incomplet en cours de stream).
+ */
+export function extractIrisEditsFromText(rawText: string): {
+  visibleText: string;
+  edits: StreamIrisEditCommand[];
+  hasPendingEditTag: boolean;
+} {
+  const edits: StreamIrisEditCommand[] = [];
+  let visible = rawText || "";
+
+  // 1. Extraire tous les blocs complets <iris-edit>...</iris-edit>
+  visible = visible.replace(/<iris-edit>\s*([\s\S]*?)\s*<\/iris-edit>/gi, (_match, inner) => {
+    const candidate = String(inner || "")
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```\s*$/i, "")
+      .trim();
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object" && typeof parsed.newHtml === "string" && parsed.newHtml.trim()) {
+        const op: SurgicalOperation =
+          parsed.operation === "insert_after" ||
+          parsed.operation === "append_section" ||
+          parsed.operation === "full_rewrite"
+            ? parsed.operation
+            : "replace_passage";
+        edits.push({
+          operation: op,
+          ...(typeof parsed.chapterIndex === "number" ? { chapterIndex: parsed.chapterIndex } : {}),
+          ...(typeof parsed.targetQuote === "string" ? { targetQuote: parsed.targetQuote } : {}),
+          newHtml: parsed.newHtml,
+          ...(typeof parsed.newChapterTitle === "string" ? { newChapterTitle: parsed.newChapterTitle } : {}),
+          ...(typeof parsed.summary === "string" ? { summary: parsed.summary } : {}),
+        });
+      }
+    } catch {
+      // JSON invalide ignoré sans casser le chat
+    }
+    return "";
+  });
+
+  // 2. Masquer un bloc <iris-edit> encore ouvert pendant le streaming
+  const openIdx = visible.search(/<iris-edit\b/i);
+  const hasPendingEditTag = openIdx !== -1;
+  if (hasPendingEditTag) {
+    visible = visible.slice(0, openIdx);
+  }
+
+  return {
+    visibleText: visible.replace(/\n{3,}/g, "\n\n").trim(),
+    edits,
+    hasPendingEditTag,
   };
 }
