@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { checkRateLimit } from "@/lib/ratelimit";
 import { checkMonthlyQuota } from "@/lib/ai/quota";
 import { checkMinimumBalance, deductChapterCost } from "@/lib/ai/cost-engine";
+import { streamTextWithFallback } from "@/lib/ai/model-fallback";
 import { canonicalModelId, estimatePagesCoins, maxChargeForQuote, pagesFromText } from "@/lib/ai/pricing";
 import {
   getAiModel,
@@ -113,9 +114,7 @@ Ta mission :
 Réécris TOUT le contenu ci-dessus en appliquant strictement les instructions de réécriture demandées par l'auteur. 
 Si le texte contient des titres, conserve-les (ou améliore-les).`;
 
-    const result = streamText({
-      model: getAiModel(selectedModelName),
-      system: `Tu es un ghostwriter expert et éditeur de livres professionnels.
+    const systemPrompt = `Tu es un ghostwriter expert et éditeur de livres professionnels.
 IMPORTANT:
 - Tu dois répondre UNIQUEMENT avec le contenu réécrit formaté en HTML valide (<h1>, <h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>, <blockquote>, <table>, <thead>, <tbody>, <tr>, <th>, <td>, <div class="callout callout-TYPE">, <div class="key-figure">, <div class="pull-quote">, <p class="drop-cap">, <div class="section-divider section-divider-STYLE">).
 - N'utilise JAMAIS de Markdown (pas de **, pas de #, pas de \`\`\`).
@@ -123,27 +122,38 @@ IMPORTANT:
 - Quand le contenu contient des données comparatives, des listes de critères chiffrés ou des informations tabulaires, présente-les dans un tableau HTML bien structuré.
 - Ne rajoute aucun commentaire personnel à la fin, donne-moi juste le code HTML pur de la nouvelle version du texte.
 ${searchContext}
-${factualityRules(searchContext)}`,
-      prompt: prompt,
-      onError({ error }) {
-        console.error("[rewrite-chapter] Erreur pendant le stream IA:", error);
-      },
-      async onFinish({ usage, text }) {
-        await deductChapterCost(
-          user.id,
-          selectedModelName,
-          usage,
-          "Réécriture d'un chapitre",
-          { projectId: projectContext?.id || null, outputText: text, quotedCoins }
-        );
-      },
+${factualityRules(searchContext)}`;
+
+    const streamed = await streamTextWithFallback({
+      preferred: selectedModelName,
+      start: async (modelId) =>
+        streamText({
+          model: getAiModel(modelId),
+          system: systemPrompt,
+          prompt,
+          onError({ error }) {
+            console.error(`[rewrite-chapter] Erreur pendant le stream IA (${modelId}):`, error);
+          },
+          async onFinish({ usage, text }) {
+            if (!text) return;
+            await deductChapterCost(
+              user.id,
+              modelId,
+              usage,
+              "Réécriture d'un chapitre",
+              { projectId: projectContext?.id || null, outputText: text, quotedCoins }
+            );
+          },
+        }),
     });
 
     // Débit dans onFinish : on lit le flux côté serveur jusqu'au bout, même si
     // le client coupe la connexion avant la fin (sinon réécriture gratuite).
-    after(Promise.resolve(result.consumeStream()));
+    after(streamed.done);
 
-    return result.toTextStreamResponse();
+    return new Response(streamed.textStream.pipeThrough(new TextEncoderStream()), {
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
   } catch (error) {
     console.error("Erreur lors de la réécriture:", error);
     return NextResponse.json(

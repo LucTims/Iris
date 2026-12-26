@@ -29,6 +29,16 @@ const PROBES = [
   { id: "gemini-3.6-flash", label: "Gemini", envVar: "GOOGLE_GENERATIVE_AI_API_KEY" },
   { id: "gpt-4o-mini", label: "ChatGPT", envVar: "OPENAI_API_KEY" },
   { id: "claude-sonnet-5", label: "Claude", envVar: "ANTHROPIC_API_KEY" },
+  { id: process.env.MISTRAL_MODEL?.trim() || "mistral-small-latest", label: "Mistral", envVar: "MISTRAL_API_KEY" },
+  {
+    id: (() => {
+      const raw = process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile";
+      return raw.startsWith("groq/") ? raw : `groq/${raw}`;
+    })(),
+    label: "Groq",
+    envVar: "GROQ_API_KEY",
+  },
+  { id: process.env.OPENROUTER_MODEL?.trim() || "openrouter/free", label: "OpenRouter", envVar: "OPENROUTER_API_KEY" },
 ];
 
 const PROBE_TIMEOUT_MS = 15_000;
@@ -36,6 +46,9 @@ const PROBE_TIMEOUT_MS = 15_000;
 /** Rend l'erreur d'un fournisseur lisible et actionnable pour l'exploitant. */
 function explain(message: string): string {
   const m = message.toLowerCase();
+  if (m.includes("depleted") || m.includes("no credits") || m.includes("prepayment") || m.includes("credit balance is too low")) {
+    return "Crédits prépayés épuisés chez ce fournisseur. Rechargez le compte ou activez un fournisseur gratuit (Mistral / Groq / OpenRouter) avec AI_PREFER_FREE_PROVIDERS=true.";
+  }
   if (m.includes("service account")) {
     return "La clé est rattachée à un compte de service Google supprimé ou désactivé. Recréez la clé dans un NOUVEAU projet Google Cloud (AI Studio → « Create API key in new project »).";
   }

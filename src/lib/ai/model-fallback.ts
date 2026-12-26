@@ -12,34 +12,78 @@
 
 import { canonicalModelId } from "./pricing";
 
-export type Provider = "google" | "openai" | "anthropic";
+export type Provider = "google" | "openai" | "anthropic" | "mistral" | "groq" | "openrouter";
 
 /** Fournisseur d'un identifiant de modèle (même logique que getAiModel). */
 export function providerOf(modelId: string): Provider {
   const m = (modelId || "").toLowerCase();
+  if (m.startsWith("mistral")) return "mistral";
+  if (m.startsWith("groq/")) return "groq";
+  if (m.startsWith("openrouter/") || m.endsWith(":free")) return "openrouter";
   if (m.startsWith("gpt-") || m.startsWith("chatgpt") || m.startsWith("o1") || m.startsWith("o3")) return "openai";
   if (m.startsWith("claude")) return "anthropic";
   return "google";
 }
 
 /** Modèle représentatif de chaque fournisseur, utilisé comme secours. */
-const DEFAULT_BY_PROVIDER: Record<Provider, string> = {
-  google: "gemini-3.6-flash",
-  openai: "gpt-4o-mini",
-  anthropic: "claude-sonnet-5",
-};
+function defaultModelFor(provider: Provider): string {
+  switch (provider) {
+    case "google":
+      return "gemini-3.6-flash";
+    case "openai":
+      return "gpt-4o-mini";
+    case "anthropic":
+      return "claude-sonnet-5";
+    case "mistral":
+      return process.env.MISTRAL_MODEL?.trim() || "mistral-small-latest";
+    case "groq": {
+      const raw = process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile";
+      return raw.startsWith("groq/") ? raw : `groq/${raw}`;
+    }
+    case "openrouter":
+      return process.env.OPENROUTER_MODEL?.trim() || "openrouter/free";
+  }
+}
+
+/** Fournisseurs gratuits / freemium actuellement configurés côté serveur. */
+export function configuredFreeProviders(): Provider[] {
+  const list: Provider[] = [];
+  if (process.env.MISTRAL_API_KEY?.trim()) list.push("mistral");
+  if (process.env.GROQ_API_KEY?.trim()) list.push("groq");
+  if (process.env.OPENROUTER_API_KEY?.trim()) list.push("openrouter");
+  return list;
+}
 
 /**
  * Chaîne d'essai : le modèle demandé d'abord, puis un modèle de chaque AUTRE
- * fournisseur (une clé morte n'affecte jamais qu'un seul fournisseur).
+ * fournisseur configuré (une clé morte n'affecte jamais qu'un seul fournisseur).
+ *
+ * Quand `MISTRAL_API_KEY`, `GROQ_API_KEY` ou `OPENROUTER_API_KEY` sont définies,
+ * ces fournisseurs officiels (avec offres gratuites) rejoignent automatiquement
+ * la chaîne de repli. Si `AI_PREFER_FREE_PROVIDERS=true`, ils passent EN TÊTE
+ * pour éviter de perdre 15–20 s sur des comptes payants temporairement à sec.
  */
 export function fallbackChain(preferred: string): string[] {
   // Identifiant canonique : `modelUsed` (donc la facturation) désigne toujours
   // le modèle réellement appelé, jamais un alias envoyé par le client.
-  const wanted = preferred ? canonicalModelId(preferred) : DEFAULT_BY_PROVIDER.google;
+  const wanted = preferred ? canonicalModelId(preferred) : defaultModelFor("google");
   const own = providerOf(wanted);
-  const others: Provider[] = (["openai", "google", "anthropic"] as Provider[]).filter((p) => p !== own);
-  const chain = [wanted, ...others.map((p) => DEFAULT_BY_PROVIDER[p])];
+  const core: Provider[] = ["openai", "google", "anthropic"];
+  const free = configuredFreeProviders();
+  const preferFree = process.env.AI_PREFER_FREE_PROVIDERS === "true" && free.length > 0;
+
+  if (preferFree) {
+    const orderedProviders: Provider[] = [
+      ...free,
+      ...(free.includes(own) ? [] : [own]),
+      ...core.filter((p) => p !== own),
+    ];
+    const chain = orderedProviders.map((p) => (p === own ? wanted : defaultModelFor(p)));
+    return Array.from(new Set(chain));
+  }
+
+  const others: Provider[] = [...core, ...free].filter((p) => p !== own);
+  const chain = [wanted, ...others.map((p) => defaultModelFor(p))];
   return Array.from(new Set(chain));
 }
 
@@ -80,7 +124,8 @@ export async function generateWithFallback(opts: {
     import("./search-context"),
   ]);
 
-  const chain = fallbackChain(opts.preferred).slice(0, Math.max(1, opts.maxAttempts ?? 3));
+  const fullChain = fallbackChain(opts.preferred);
+  const chain = opts.maxAttempts ? fullChain.slice(0, Math.max(1, opts.maxAttempts)) : fullChain;
   const errors: string[] = [];
   const images = (opts.images || []).filter(Boolean);
 
@@ -172,7 +217,8 @@ export async function streamTextWithFallback(opts: {
   start: (modelId: string) => Promise<{ stream: AsyncIterable<FallbackStreamPart> } | null>;
   maxAttempts?: number;
 }): Promise<FallbackStreamResult> {
-  const chain = fallbackChain(opts.preferred).slice(0, Math.max(1, opts.maxAttempts ?? 3));
+  const fullChain = fallbackChain(opts.preferred);
+  const chain = opts.maxAttempts ? fullChain.slice(0, Math.max(1, opts.maxAttempts)) : fullChain;
   const errors: string[] = [];
 
   for (const modelId of chain) {

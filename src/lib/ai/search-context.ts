@@ -1,5 +1,5 @@
 import { google } from "@ai-sdk/google";
-import { openai } from "@ai-sdk/openai";
+import { createOpenAI, openai } from "@ai-sdk/openai";
 import { anthropic } from "@ai-sdk/anthropic";
 import { generateText, type ToolSet } from "ai";
 
@@ -26,28 +26,89 @@ import { generateText, type ToolSet } from "ai";
  * empty/soft note and the model still answers from its own knowledge.
  */
 
+/** Identifiants par défaut des fournisseurs compatibles OpenAI (surchargeables par env). */
+export const DEFAULT_MISTRAL_MODEL = "mistral-small-latest";
+export const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
+export const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
+
+export function mistralModelId(): string {
+  return process.env.MISTRAL_MODEL?.trim() || DEFAULT_MISTRAL_MODEL;
+}
+
+export function groqModelId(): string {
+  const raw = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
+  return raw.startsWith("groq/") ? raw : `groq/${raw}`;
+}
+
+export function openRouterModelId(): string {
+  return process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+}
+
 export function getAiModel(modelId: string) {
-  if (modelId.startsWith("gpt-") || modelId.startsWith("chatgpt") || modelId.startsWith("o1") || modelId.startsWith("o3")) {
-    const mappedOpenAi = modelId.includes("mini") ? "gpt-4o-mini" : "gpt-4o";
+  const lower = (modelId || "").toLowerCase();
+
+  if (lower.startsWith("mistral")) {
+    const mistral = createOpenAI({
+      baseURL: "https://api.mistral.ai/v1",
+      apiKey: process.env.MISTRAL_API_KEY || "",
+    });
+    return mistral.chat(modelId);
+  }
+
+  if (lower.startsWith("groq/")) {
+    const groq = createOpenAI({
+      baseURL: "https://api.groq.com/openai/v1",
+      apiKey: process.env.GROQ_API_KEY || "",
+    });
+    return groq.chat(modelId.slice("groq/".length));
+  }
+
+  if (lower.startsWith("openrouter/") || lower.endsWith(":free")) {
+    const openrouter = createOpenAI({
+      baseURL: "https://openrouter.ai/api/v1",
+      apiKey: process.env.OPENROUTER_API_KEY || "",
+      headers: {
+        "HTTP-Referer": process.env.NEXT_PUBLIC_SITE_URL || "https://irisboom.online",
+        "X-Title": "Iris",
+      },
+    });
+    const rawModel =
+      lower.startsWith("openrouter/") && lower !== "openrouter/free"
+        ? modelId.slice("openrouter/".length)
+        : modelId;
+    return openrouter.chat(rawModel);
+  }
+
+  if (lower.startsWith("gpt-") || lower.startsWith("chatgpt") || lower.startsWith("o1") || lower.startsWith("o3")) {
+    const mappedOpenAi = lower.includes("mini") ? "gpt-4o-mini" : "gpt-4o";
     return openai(mappedOpenAi);
-  } else if (modelId.startsWith("claude")) {
+  } else if (lower.startsWith("claude")) {
     // Les anciens identifiants ("claude-3-5-sonnet-20240620", proposés pendant
     // des mois dans l'éditeur et encore présents en base) sont routés vers la
     // génération actuelle : un livre écrit avec un modèle de deux générations
     // de retard explique à lui seul une bonne part de l'écart de qualité
     // ressenti face à une conversation Claude ou ChatGPT d'aujourd'hui.
-    const mappedClaude = modelId.includes("haiku") ? "claude-haiku-4-5-20251001" : "claude-sonnet-5";
+    const mappedClaude = lower.includes("haiku") ? "claude-haiku-4-5-20251001" : "claude-sonnet-5";
     return anthropic(mappedClaude);
   } else {
-    // Par défaut Gemini
-    const mappedGemini = modelId.includes("pro") ? "gemini-2.5-pro" : "gemini-3.6-flash";
+    // Par défaut Gemini (surchargeable via GEMINI_DEFAULT_MODEL, ex. gemini-2.5-flash en Free Tier)
+    const defaultGemini = process.env.GEMINI_DEFAULT_MODEL?.trim() || "gemini-3.6-flash";
+    const mappedGemini = lower.includes("pro") ? "gemini-2.5-pro" : defaultGemini;
     return google(mappedGemini);
   }
 }
 
 
 function isGeminiModel(modelId: string): boolean {
-  return !modelId.startsWith("gpt-") && !modelId.startsWith("claude-");
+  const lower = (modelId || "").toLowerCase();
+  return (
+    !lower.startsWith("gpt-") &&
+    !lower.startsWith("claude") &&
+    !lower.startsWith("mistral") &&
+    !lower.startsWith("groq/") &&
+    !lower.startsWith("openrouter/") &&
+    !lower.endsWith(":free")
+  );
 }
 
 /**
@@ -94,8 +155,17 @@ export async function fetchSearchContext(
 ): Promise<string> {
   if (!useWebSearch) return "";
   if (!searchQuery || !searchQuery.trim()) return "";
+  // En mode fournisseurs gratuits prioritaires (ou sans clé Google), on évite
+  // un pré-flight Gemini voué à l'échec qui ralentirait chaque appel.
+  if (
+    process.env.AI_PREFER_FREE_PROVIDERS === "true" ||
+    !(process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GOOGLE_API_KEY)
+  ) {
+    return "";
+  }
 
-  const tools = getSearchTools("gemini-3.6-flash", true);
+  const geminiFlash = process.env.GEMINI_DEFAULT_MODEL?.trim() || "gemini-3.6-flash";
+  const tools = getSearchTools(geminiFlash, true);
   // Grounding tool not available in this SDK build: skip silently, the
   // model will answer from its own knowledge.
   if (!tools) return "";
@@ -115,7 +185,7 @@ export async function fetchSearchContext(
 
   try {
     const { text, usage } = await generateText({
-      model: google("gemini-3.6-flash"),
+      model: google(geminiFlash),
       tools,
       abortSignal: controller.signal,
       prompt: `Recherche des données factuelles récentes et vérifiées sur le sujet suivant. Retourne UNIQUEMENT une liste de faits clés avec leurs sources (URLs). Pas de commentaire, pas d'introduction. Maximum 10 faits.\n\nSujet : ${searchQuery}`,

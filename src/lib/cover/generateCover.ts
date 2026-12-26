@@ -488,6 +488,18 @@ async function executeImagePipeline(
     }
   }
 
+  // Mode standard (ou repli du premium si HF n'a pas déjà été tenté) :
+  // Hugging Face FLUX.1-schnell d'abord si la clé est présente (bien meilleur
+  // que Pollinations anonyme et sans surcoût), puis Pollinations (Flux → Turbo).
+  if (engine !== "premium" && hfToken()) {
+    try {
+      const hf = await generateWithHuggingFace(prompt);
+      return { ...hf, usedModel: `huggingface/${HF_IMAGE_MODEL}`, premium: false, failures };
+    } catch (err) {
+      record("huggingface", err);
+    }
+  }
+
   // Repli gratuit : Pollinations (Flux puis Turbo, avec backoff).
   try {
     const fallback = await generateWithPollinations(prompt);

@@ -53,7 +53,11 @@ export const WORDS_PER_PAGE = 275;
 export const COINS_PER_PAGE: Record<string, number> = {
   // Éco
   "gemini-3.6-flash": 20,
+  "gemini-2.5-flash": 20,
   "gemini-1.5-flash": 20,
+  "mistral-small-latest": 20,
+  "groq/llama-3.3-70b-versatile": 20,
+  "openrouter/free": 20,
   // Standard / recommandé
   "gpt-4o-mini": 30,
   // Premium
@@ -68,7 +72,15 @@ export function coinsPerPage(model: string): number {
   const known = COINS_PER_PAGE[model];
   if (known) return known;
   const m = (model || "").toLowerCase();
-  if (m.includes("flash")) return 20;
+  if (
+    m.includes("flash") ||
+    m.startsWith("mistral") ||
+    m.startsWith("groq/") ||
+    m.startsWith("openrouter/") ||
+    m.endsWith(":free")
+  ) {
+    return 20;
+  }
   if (m.includes("mini")) return 30;
   if (m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("gpt-4o") || m.includes("pro")) return 50;
   return 30;
@@ -128,8 +140,12 @@ export const MIN_AI_CALL_COINS = 3;
  * (avant, ces identifiants inconnus de la table de prix passaient gratis).
  */
 export function canonicalModelId(modelId: string | null | undefined): string {
-  const m = String(modelId || "").trim().toLowerCase();
+  const raw = String(modelId || "").trim();
+  const m = raw.toLowerCase();
   if (!m) return DEFAULT_WRITING_MODEL;
+  if (m.startsWith("mistral")) return raw;
+  if (m.startsWith("groq/")) return raw;
+  if (m.startsWith("openrouter/") || m.endsWith(":free")) return raw;
   if (m.startsWith("gpt-") || m.startsWith("chatgpt") || m.startsWith("o1") || m.startsWith("o3")) {
     return m.includes("mini") ? "gpt-4o-mini" : "gpt-4o";
   }
@@ -175,8 +191,12 @@ export function estimateTokensFromText(text: string | undefined | null): number 
  */
 export const MODEL_RATES_USD: Record<string, { in: number; out: number }> = {
   "gemini-3.6-flash": { in: 0.3, out: 2.5 },
+  "gemini-2.5-flash": { in: 0.3, out: 2.5 },
   "gemini-2.5-pro": { in: 1.25, out: 10 },
   "gemini-1.5-flash": { in: 0.075, out: 0.3 },
+  "mistral-small-latest": { in: 0.1, out: 0.3 },
+  "groq/llama-3.3-70b-versatile": { in: 0.05, out: 0.1 },
+  "openrouter/free": { in: 0.05, out: 0.1 },
   "gpt-4o": { in: 5, out: 15 },
   "gpt-4o-mini": { in: 0.15, out: 0.6 },
   "claude-3-5-sonnet-20240620": { in: 3, out: 15 },
@@ -191,11 +211,14 @@ export const MODEL_RATES_USD: Record<string, { in: number; out: number }> = {
  * (gemini-3.6-flash absent de la table → débit abandonné en silence).
  */
 export function ratesForModel(modelId: string): { in: number; out: number } {
-  return (
-    MODEL_RATES_USD[modelId] ||
-    MODEL_RATES_USD[canonicalModelId(modelId)] ||
-    MODEL_RATES_USD["gpt-4o"] // inconnu : tarif le plus élevé, jamais gratuit
-  );
+  if (MODEL_RATES_USD[modelId]) return MODEL_RATES_USD[modelId];
+  const canonical = canonicalModelId(modelId);
+  if (MODEL_RATES_USD[canonical]) return MODEL_RATES_USD[canonical];
+  const m = canonical.toLowerCase();
+  if (m.startsWith("mistral")) return MODEL_RATES_USD["mistral-small-latest"];
+  if (m.startsWith("groq/")) return MODEL_RATES_USD["groq/llama-3.3-70b-versatile"];
+  if (m.startsWith("openrouter/") || m.endsWith(":free")) return MODEL_RATES_USD["openrouter/free"];
+  return MODEL_RATES_USD["gpt-4o"]; // inconnu : tarif le plus élevé, jamais gratuit
 }
 
 /** Pièces facturées pour un appel IA au token (marge incluse, plancher MIN_AI_CALL_COINS). */

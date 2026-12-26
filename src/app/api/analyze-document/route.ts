@@ -1,9 +1,8 @@
-import { generateText } from "ai";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimit } from "@/lib/ratelimit";
 import { checkMinimumBalance, deductFixedCoins } from "@/lib/ai/cost-engine";
-import { getAiModel } from "@/lib/ai/search-context";
+import { generateWithFallback } from "@/lib/ai/model-fallback";
 
 export const maxDuration = 60;
 
@@ -98,8 +97,8 @@ Sois factuel et concis. N'invente rien qui ne soit pas dans le document. Répond
 
     const prompt = `Document à analyser${fileName ? ` (fichier : ${fileName})` : ""} :\n\n"""\n${text}\n"""`;
 
-    const result = await generateText({
-      model: getAiModel(selectedModelName),
+    const result = await generateWithFallback({
+      preferred: selectedModelName,
       system,
       prompt,
     });
@@ -108,7 +107,7 @@ Sois factuel et concis. N'invente rien qui ne soit pas dans le document. Répond
       user.id,
       ANALYSIS_COST_COINS,
       `Analyse de document${fileName ? ` : ${fileName}` : ""}`,
-      { model_id: selectedModelName, ...(projectId ? { project_id: projectId } : {}) }
+      { model_id: result.modelUsed, ...(projectId ? { project_id: projectId } : {}) }
     );
 
     return NextResponse.json({
