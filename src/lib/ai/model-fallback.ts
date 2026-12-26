@@ -37,7 +37,7 @@ function defaultModelFor(provider: Provider): string {
     case "mistral":
       return process.env.MISTRAL_MODEL?.trim() || "mistral-small-latest";
     case "groq": {
-      const raw = process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile";
+      const raw = process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b";
       return raw.startsWith("groq/") ? raw : `groq/${raw}`;
     }
     case "openrouter":

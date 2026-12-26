@@ -32,7 +32,7 @@ const PROBES = [
   { id: process.env.MISTRAL_MODEL?.trim() || "mistral-small-latest", label: "Mistral", envVar: "MISTRAL_API_KEY" },
   {
     id: (() => {
-      const raw = process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile";
+      const raw = process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b";
       return raw.startsWith("groq/") ? raw : `groq/${raw}`;
     })(),
     label: "Groq",

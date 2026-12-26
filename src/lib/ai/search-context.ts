@@ -28,7 +28,7 @@ import { generateText, type ToolSet } from "ai";
 
 /** Identifiants par défaut des fournisseurs compatibles OpenAI (surchargeables par env). */
 export const DEFAULT_MISTRAL_MODEL = "mistral-small-latest";
-export const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
+export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
 
 export function mistralModelId(): string {

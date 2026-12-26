@@ -34,7 +34,7 @@ describe('Repli automatique entre fournisseurs IA', () => {
       expect(providerOf('gpt-4o-mini')).toBe('openai');
       expect(providerOf('claude-3-5-sonnet-20241022')).toBe('anthropic');
       expect(providerOf('mistral-small-latest')).toBe('mistral');
-      expect(providerOf('groq/llama-3.3-70b-versatile')).toBe('groq');
+      expect(providerOf('groq/openai/gpt-oss-120b')).toBe('groq');
       expect(providerOf('openrouter/free')).toBe('openrouter');
       expect(providerOf('meta-llama/llama-3.3-70b-instruct:free')).toBe('openrouter');
     });
@@ -97,7 +97,7 @@ describe('Repli automatique entre fournisseurs IA', () => {
         const chain = fallbackChain('gemini-3.6-flash');
         expect(chain[0]).toBe('gemini-3.6-flash');
         expect(chain.includes('mistral-small-latest')).toBe(true);
-        expect(chain.includes('groq/llama-3.3-70b-versatile')).toBe(true);
+        expect(chain.includes('groq/openai/gpt-oss-120b')).toBe(true);
         expect(chain.includes('openrouter/free')).toBe(true);
         expect(chain.length).toBe(6);
       } finally {
@@ -113,7 +113,7 @@ describe('Repli automatique entre fournisseurs IA', () => {
       try {
         const chain = fallbackChain('gemini-3.6-flash');
         expect(chain[0]).toBe('mistral-small-latest');
-        expect(chain[1]).toBe('groq/llama-3.3-70b-versatile');
+        expect(chain[1]).toBe('groq/openai/gpt-oss-120b');
         expect(chain[2]).toBe('gemini-3.6-flash');
       } finally {
         resetEnv();

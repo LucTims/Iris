@@ -101,9 +101,10 @@ export interface PollinationsOptions {
 /**
  * URL Pollinations (GET renvoie directement l'image).
  *
- * `nologo` est un paramètre RÉSERVÉ AUX COMPTES AUTHENTIFIÉS : l'envoyer sans
- * jeton faisait rejeter la requête. On ne l'ajoute donc que si un jeton est
- * configuré. Le prompt est tronqué pour garder une URL de taille raisonnable.
+ * En 2026, l'API authentifiée officielle vit sur `https://gen.pollinations.ai/image/{prompt}`
+ * (avec `Authorization: Bearer <token>`), tandis que l'ancienne API anonyme
+ * `image.pollinations.ai` est sévèrement limitée (402 / 503 sur IP partagée).
+ * `nologo` reste réservé aux requêtes authentifiées.
  */
 export function pollinationsUrl(prompt: string, opts: PollinationsOptions = {}): string {
   const encoded = encodeURIComponent(truncatePrompt(prompt));
@@ -115,7 +116,10 @@ export function pollinationsUrl(prompt: string, opts: PollinationsOptions = {}):
     ...(opts.authenticated ? { nologo: "true" } : {}),
     ...(opts.seed !== undefined ? { seed: String(opts.seed) } : {}),
   });
-  return `https://image.pollinations.ai/prompt/${encoded}?${params.toString()}`;
+  const base = opts.authenticated
+    ? `https://gen.pollinations.ai/image/${encoded}`
+    : `https://image.pollinations.ai/prompt/${encoded}`;
+  return `${base}?${params.toString()}`;
 }
 
 /**

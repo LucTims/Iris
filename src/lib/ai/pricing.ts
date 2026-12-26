@@ -56,6 +56,8 @@ export const COINS_PER_PAGE: Record<string, number> = {
   "gemini-2.5-flash": 20,
   "gemini-1.5-flash": 20,
   "mistral-small-latest": 20,
+  "groq/openai/gpt-oss-120b": 20,
+  "groq/qwen/qwen3-32b": 20,
   "groq/llama-3.3-70b-versatile": 20,
   "openrouter/free": 20,
   // Standard / recommandé
@@ -195,6 +197,8 @@ export const MODEL_RATES_USD: Record<string, { in: number; out: number }> = {
   "gemini-2.5-pro": { in: 1.25, out: 10 },
   "gemini-1.5-flash": { in: 0.075, out: 0.3 },
   "mistral-small-latest": { in: 0.1, out: 0.3 },
+  "groq/openai/gpt-oss-120b": { in: 0.05, out: 0.1 },
+  "groq/qwen/qwen3-32b": { in: 0.05, out: 0.1 },
   "groq/llama-3.3-70b-versatile": { in: 0.05, out: 0.1 },
   "openrouter/free": { in: 0.05, out: 0.1 },
   "gpt-4o": { in: 5, out: 15 },

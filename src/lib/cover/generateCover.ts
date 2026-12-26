@@ -488,9 +488,17 @@ async function executeImagePipeline(
     }
   }
 
-  // Mode standard (ou repli du premium si HF n'a pas déjà été tenté) :
-  // Hugging Face FLUX.1-schnell d'abord si la clé est présente (bien meilleur
-  // que Pollinations anonyme et sans surcoût), puis Pollinations (Flux → Turbo).
+  // Mode standard : Pollinations authentifié (gen.pollinations.ai, rapide et fiable)
+  // en priorité quand un jeton est présent, sinon Hugging Face FLUX puis Pollinations anonyme.
+  if (engine !== "premium" && pollinationsToken()) {
+    try {
+      const authPolli = await generateWithPollinations(prompt);
+      return { ...authPolli, usedModel: "pollinations/flux", premium: false, failures };
+    } catch (err) {
+      record("pollinations", err);
+    }
+  }
+
   if (engine !== "premium" && hfToken()) {
     try {
       const hf = await generateWithHuggingFace(prompt);
@@ -500,12 +508,14 @@ async function executeImagePipeline(
     }
   }
 
-  // Repli gratuit : Pollinations (Flux puis Turbo, avec backoff).
-  try {
-    const fallback = await generateWithPollinations(prompt);
-    return { ...fallback, usedModel: "pollinations/flux", premium: false, failures };
-  } catch (err) {
-    record("pollinations", err);
+  // Repli gratuit : Pollinations (si pas déjà tenté ci-dessus).
+  if (engine === "premium" || !pollinationsToken()) {
+    try {
+      const fallback = await generateWithPollinations(prompt);
+      return { ...fallback, usedModel: "pollinations/flux", premium: false, failures };
+    } catch (err) {
+      record("pollinations", err);
+    }
   }
 
   throw new ImagePipelineError(failures);
