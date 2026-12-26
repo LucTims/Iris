@@ -5,20 +5,19 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import Sidebar from "@/components/Sidebar";
-import BestsellerTemplatesGallery from "@/components/BestsellerTemplatesGallery";
 import ConversationalOnboarding from "@/components/ConversationalOnboarding";
 import { SIZE_PRESETS, BOOK_MODELS, LENGTH_OPTIONS, bookChargeCeiling, lengthToSizeKey, coinsPerPage } from "@/lib/book/generationPresets";
 import { BOOK_CATEGORIES, BOOK_TONES, EMPTY_IDEA_ANALYSIS, type IdeaAnalysis } from "@/lib/book/ideaAnalysis";
-import { getBestsellerTemplate, type BestsellerTemplate } from "@/lib/book/bestsellerTemplates";
+import { getBestsellerTemplate } from "@/lib/book/bestsellerTemplates";
 import type { OnboardingBookBrief } from "@/lib/book/onboardingBrief";
 import { useUser } from "@/hooks/useUser";
 import { useSpeechToText } from "@/hooks/useSpeechToText";
-import { WORK_TYPES, WORK_TYPE_META, type WorkType } from "@/lib/book/work-type";
+import { type WorkType } from "@/lib/book/work-type";
 import { BLUEPRINT_LIST, type BlueprintId } from "@/lib/book/book-blueprint";
-import { BookOpen, Compass, FileText, Sparkles, Mic, MicOff, Check, ArrowRight, ArrowLeft, Upload, X, ImagePlay, MessageCircleQuestion, AlertTriangle, ChevronDown, Coins, Flame, MessageSquare, ListChecks } from "lucide-react";
+import { BookOpen, Compass, FileText, Sparkles, Mic, MicOff, Check, ArrowRight, ArrowLeft, Upload, X, ImagePlay, MessageCircleQuestion, AlertTriangle, ChevronDown, Coins, MessageSquare, ListChecks, LayoutTemplate } from "lucide-react";
 import { IrisMark } from "@/components/IrisLogo";
 
-type CreationMode = "templates" | "chat" | "wizard";
+type CreationMode = "chat" | "wizard";
 
 /** Catégorie cohérente avec le type d'ouvrage, quand Iris n'a rien pu proposer. */
 const categoryForBlueprint = (id: BlueprintId): string =>
@@ -42,11 +41,9 @@ function NewBookWizardInner() {
   const initialTemplate = getBestsellerTemplate(searchParams.get("template"));
   const [creationMode, setCreationMode] = useState<CreationMode>(() => {
     const m = searchParams.get("mode");
-    if (m === "chat" || m === "wizard" || m === "templates") return m;
-    if (initialTemplate) return "wizard";
-    return "templates";
+    if (m === "chat") return "chat";
+    return "wizard";
   });
-  const [launchingSlug, setLaunchingSlug] = useState<string | null>(null);
   const [loadedTemplateLabel, setLoadedTemplateLabel] = useState<string | null>(
     () => initialTemplate?.shortLabel ?? null
   );
@@ -469,26 +466,22 @@ function NewBookWizardInner() {
     }
   };
 
-  /** Crée un projet en 1 clic depuis un modèle Best-Seller ou une fiche du Chat Iris. */
-  const createQuickProject = async (
-    payload: {
-      title: string;
-      subtitle: string;
-      category: string;
-      audience: string;
-      synopsis: string;
-      tone: string;
-      length: string;
-      instructions: string;
-      blueprintId: BlueprintId;
-      workType: WorkType;
-    },
-    slugTag?: string
-  ) => {
+  /** Crée un projet en 1 clic depuis une fiche du Chat Iris. */
+  const createQuickProject = async (payload: {
+    title: string;
+    subtitle: string;
+    category: string;
+    audience: string;
+    synopsis: string;
+    tone: string;
+    length: string;
+    instructions: string;
+    blueprintId: BlueprintId;
+    workType: WorkType;
+  }) => {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setIsSubmitting(true);
-    if (slugTag) setLaunchingSlug(slugTag);
     let created = false;
 
     try {
@@ -550,51 +543,8 @@ function NewBookWizardInner() {
       if (!created) {
         submittingRef.current = false;
         setIsSubmitting(false);
-        setLaunchingSlug(null);
       }
     }
-  };
-
-  const handleQuickLaunchTemplate = (tpl: BestsellerTemplate) => {
-    const chaptersHint = tpl.sampleChapters.length
-      ? `\n\nPlan indicatif souhaité :\n${tpl.sampleChapters.map((c, i) => `${i + 1}. ${c}`).join("\n")}`
-      : "";
-    void createQuickProject(
-      {
-        title: tpl.title,
-        subtitle: tpl.subtitle,
-        category: tpl.category,
-        audience: tpl.audience,
-        synopsis: tpl.synopsis,
-        tone: tpl.tone,
-        length: tpl.length,
-        instructions: `${tpl.instructions}${chaptersHint}`,
-        blueprintId: tpl.blueprintId,
-        workType: tpl.workType,
-      },
-      tpl.slug
-    );
-  };
-
-  const handleCustomizeTemplate = (tpl: BestsellerTemplate) => {
-    setFormData((prev) => ({
-      ...prev,
-      title: tpl.title,
-      subtitle: tpl.subtitle,
-      category: tpl.category,
-      audience: tpl.audience,
-      synopsis: tpl.synopsis,
-      tone: tpl.tone,
-      length: tpl.length,
-      instructions: tpl.instructions,
-      blueprintId: tpl.blueprintId,
-      workType: tpl.workType,
-      includeToc: true,
-    }));
-    setLoadedTemplateLabel(tpl.shortLabel);
-    setCreationMode("wizard");
-    setStep(2);
-    scrollToTop();
   };
 
   const handleLaunchBrief = (brief: OnboardingBookBrief) => {
@@ -684,13 +634,12 @@ function NewBookWizardInner() {
       </header>
 
       <main className="flex-1 flex flex-col items-center pt-5 sm:pt-7 pb-10 sm:pb-20 px-0 sm:px-4">
-        {/* Sélecteur de parcours : Modèles Best-Sellers | Discuter avec Iris | Assistant 4 étapes */}
-        <div className="w-full max-w-2xl mx-auto px-4 sm:px-0 mb-6">
-          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 shadow-2xs">
+        {/* Sélecteur de parcours : Assistant guidé | Discuter avec Iris (+ lien vers section Templates) */}
+        <div className="w-full max-w-2xl mx-auto px-4 sm:px-0 mb-6 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="flex-1 grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 shadow-2xs">
             {[
-              { id: "templates" as CreationMode, label: "Modèles Best-Sellers", shortLabel: "Modèles", icon: Flame },
+              { id: "wizard" as CreationMode, label: "Assistant guidé", shortLabel: "Assistant", icon: ListChecks },
               { id: "chat" as CreationMode, label: "Discuter avec Iris", shortLabel: "Chat Iris", icon: MessageSquare },
-              { id: "wizard" as CreationMode, label: "Assistant guidé", shortLabel: "Sur mesure", icon: ListChecks },
             ].map((tab) => {
               const Icon = tab.icon;
               const active = creationMode === tab.id;
@@ -702,7 +651,7 @@ function NewBookWizardInner() {
                     setCreationMode(tab.id);
                     scrollToTop();
                   }}
-                  className={`flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     active
                       ? "bg-[#C84B31] text-white shadow-xs"
                       : "text-neutral-600 dark:text-neutral-400 hover:bg-neutral-50 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
@@ -715,19 +664,14 @@ function NewBookWizardInner() {
               );
             })}
           </div>
+          <Link
+            href="/templates"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 hover:border-[#C84B31]/50 text-xs font-bold text-neutral-700 dark:text-neutral-300 hover:text-[#C84B31] transition-colors shadow-2xs shrink-0"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5 text-[#C84B31]" />
+            <span>Templates</span>
+          </Link>
         </div>
-
-        {creationMode === "templates" && (
-          <BestsellerTemplatesGallery
-            launchingSlug={launchingSlug}
-            onQuickLaunch={handleQuickLaunchTemplate}
-            onCustomize={handleCustomizeTemplate}
-            onSwitchToChat={() => {
-              setCreationMode("chat");
-              scrollToTop();
-            }}
-          />
-        )}
 
         {creationMode === "chat" && (
           <ConversationalOnboarding
