@@ -18,6 +18,7 @@ import {
   fetchSearchContext,
 } from "@/lib/ai/search-context";
 import { factualityRules } from "@/lib/ai/factuality";
+import { applySurgicalPatch, cleanHtmlFragment, type SurgicalOperation } from "@/lib/ai/surgicalPatch";
 
 export const maxDuration = 60;
 
@@ -278,8 +279,15 @@ export async function POST(req: Request) {
 
       const historyFormatted = recentHistory ? `\nHistorique récent de la discussion :\n${recentHistory}\n` : "";
 
-      const editPrompt = `Tu es un assistant de rédaction de livre intelligent appelé Iris IA.
-L'auteur te demande de modifier ou réécrire un chapitre de son manuscrit.
+      const existingContent = resolved.targetContent || "";
+      const hasExistingContent = existingContent.replace(/<[^>]*>/g, " ").trim().length > 160;
+      const wantsFullRewrite = /\b(r[ée][ée]cris?\s+(tout|entier|compl[èe]tement|le\s+chapitre)|refais\s+tout|recommence\s+tout|transforme\s+tout)\b/i.test(
+        lastUserMessage
+      );
+      const preferSurgical = hasExistingContent && !wantsFullRewrite;
+
+      const editPrompt = `Tu es un assistant de rédaction de livre intelligent appelé Iris IA (mode éditeur chirurgical dans le chat, comme Claude).
+L'auteur te demande de modifier un chapitre de son manuscrit.
 
 Livre concerné :
 Titre : ${context?.title || "Sans titre"}
@@ -289,28 +297,30 @@ Ton / Style demandé : ${context?.tone || "Professionnel"}
 Chapitre ciblé : ${resolved.targetTitle} (Index : ${resolved.targetIndex})
 Contenu actuel du chapitre :
 """
-${resolved.targetContent || "Chapitre vide."}
+${existingContent || "Chapitre vide."}
 """
 ${referenceBlock}${historyFormatted}
 Demande actuelle de l'auteur :
 "${lastUserMessage}"
 
 Consignes de génération :
-1. Rédige le nouveau contenu HTML COMPLET du chapitre en tenant compte du contenu actuel, des consignes de l'auteur ET de l'historique récent de la discussion. RÈGLE DE CONSERVATION : si l'auteur demande d'AJOUTER, COMPLÉTER ou ENRICHIR (ex: "ajoute un paragraphe sur X", "ajoute les chiffres de la BRVM"), tu DOIS conserver l'intégralité du contenu existant et y intégrer les ajouts au bon endroit — ne supprime et ne raccourcis JAMAIS le texte existant sauf si l'auteur le demande explicitement. Renvoie toujours le chapitre entier, jamais seulement l'extrait modifié.
-2. IMPORTANT : TON ENVIRONNEMENT EST CONNECTÉ À L'ÉDITEUR. Le contenu que tu mets dans 'newContent' sera AUTOMATIQUEMENT inséré et remplacera le texte dans l'éditeur de l'auteur. Tu ne dois JAMAIS dire à l'auteur de copier/coller. Fais simplement le travail, renvoie le texte dans 'newContent', et annonce dans 'chatSummary' que tu l'as ajouté à l'éditeur.
-3. Utilise des balises HTML sémantiques valides (<p>, <h1>, <h2>, <h3>, <strong>, <em>, <ul>, <li>, <blockquote>). N'inclus PAS <html>, <body>, <head> ou des blocs Markdown \`\`\`html.
-4. COMMENCE TOUJOURS le contenu par le titre du chapitre en balise <h1> (ex: <h1>${resolved.targetTitle}</h1>). Ne supprime jamais le titre H1 du début.
-5. Rédige un court résumé des modifications (1-2 phrases) pour la propriété 'summary'.
-6. Rédige un message chaleureux et explicatif pour la propriété 'chatSummary' (destiné au fil de discussion).`;
+1. CHOIX DE L'OPÉRATION (très important pour préserver le texte et rester rapide) :
+   - Utilise "replace_passage" si l'auteur veut modifier, reformuler, raccourcir, enrichir ou corriger un passage/paragraphe précis. Mets dans 'targetQuote' une citation EXACTE (8 à 30 mots) du passage actuel à remplacer, et dans 'newHtml' UNIQUEMENT le nouveau HTML de remplacement.
+   - Utilise "insert_after" si l'auteur veut AJOUTER un exemple, un paragraphe, un encadré (<div class="callout callout-tip">…</div>), une checklist (<ul>…</ul>) ou un tableau après un passage précis. Mets dans 'targetQuote' les 8 à 20 derniers mots du passage existant juste avant l'endroit d'insertion, et dans 'newHtml' UNIQUEMENT le nouveau bloc HTML à insérer.
+   - Utilise "append_section" si l'auteur veut ajouter une nouvelle section, un exercice, une conclusion ou un exemple à la fin du chapitre. Laisse 'targetQuote' vide et mets dans 'newHtml' le bloc HTML à ajouter.
+   - Utilise "full_rewrite" UNIQUEMENT si le chapitre est vide ou si l'auteur demande explicitement de réécrire/restructurer tout le chapitre (dans ce cas, commence par <h1>${resolved.targetTitle}</h1> et renvoie le chapitre entier).
+2. TON ENVIRONNEMENT EST CONNECTÉ À L'ÉDITEUR EN DIRECT : tes modifications s'appliquent directement dans l'éditeur (avec aperçu diff Accepter/Refuser). Ne dis JAMAIS à l'auteur de copier/coller.
+3. Utilise des balises HTML sémantiques valides (<p>, <h1>, <h2>, <h3>, <strong>, <em>, <ul>, <li>, <blockquote>, <table>, <div class="callout callout-tip">). Jamais de <html>, <body>, <head> ni de blocs Markdown \`\`\`html.
+4. Rédige un résumé court des changements (1 phrase) dans 'summary' et un message chaleureux dans 'chatSummary'.`;
 
-      // Le chapitre est renvoyé EN ENTIER : sortie ≈ chapitre actuel + ajouts.
-      // On exige le coût maximal de l'appel avant de le lancer (avant : 5
-      // pièces suffisaient, le débit échouait ensuite et la réécriture était
-      // livrée gratuitement).
-      const modifyMaxOutput = Math.min(
-        16000,
-        Math.max(2000, Math.ceil(estimateTokensFromText(resolved.targetContent) * 1.6) + 1500)
-      );
+      // En mode chirurgical, la sortie ne contient QUE le passage modifié/ajouté
+      // (beaucoup plus rapide et 5× moins cher en pièces qu'une réécriture totale).
+      const modifyMaxOutput = preferSurgical
+        ? 3000
+        : Math.min(
+            16000,
+            Math.max(2000, Math.ceil(estimateTokensFromText(existingContent) * 1.6) + 1500)
+          );
       const modifyRequired = estimateCallCoins(selectedModelName, editPrompt, modifyMaxOutput);
       if (balance < modifyRequired) {
         return insufficientFunds(modifyRequired, balance, MODIFY_TIP);
@@ -323,7 +333,16 @@ Consignes de génération :
           schema: z.object({
             chatSummary: z.string().describe("Message conversationnel explicatif pour l'auteur dans le chat"),
             summary: z.string().describe("Résumé synthétique court des modifications effectuées (1 à 2 phrases)"),
-            newContent: z.string().describe("Le nouveau contenu HTML complet réécrit du chapitre")
+            operation: z
+              .enum(["replace_passage", "insert_after", "append_section", "full_rewrite"])
+              .describe("Type d'édition à appliquer sur le chapitre"),
+            targetQuote: z
+              .string()
+              .optional()
+              .describe("Citation exacte dans le chapitre actuel (requise pour replace_passage et insert_after)"),
+            newHtml: z
+              .string()
+              .describe("Le bloc HTML de remplacement/insertion (ou le chapitre complet si full_rewrite)"),
           }),
           prompt: editPrompt
         });
@@ -356,37 +375,53 @@ Consignes de génération :
         return modifySkipped.length > 0 ? backupTooExpensive(Math.min(...modifySkipped), balance) : aiUnavailable();
       }
 
+      const obj = modificationResult.object;
+      const rawFragment = cleanHtmlFragment(obj.newHtml || "");
+      const op: SurgicalOperation = obj.operation || "full_rewrite";
+
+      // Application du patch chirurgical (sans jamais détruire le reste du chapitre)
+      let patchRes = applySurgicalPatch(existingContent, {
+        operation: op,
+        targetQuote: obj.targetQuote,
+        newHtml: rawFragment,
+      });
+
+      // Filet de sécurité : si replace_passage n'a pas trouvé la citation exacte,
+      // on insère proprement en fin de chapitre plutôt que de perdre le travail IA.
+      if (!patchRes.applied && rawFragment) {
+        patchRes = applySurgicalPatch(existingContent, {
+          operation: "append_section",
+          newHtml: rawFragment,
+        });
+      }
+
       await deductGenerationCost(
         user.id,
         modifyModel,
         modificationResult.usage,
-        "Assistant IA — modification de chapitre",
+        "Assistant IA — modification chirurgicale",
         {
           projectId: bodyProjectId || (context as any)?.projectId || null,
-          outputText: modificationResult.object?.newContent || "",
+          outputText: rawFragment,
         }
       );
-
-      let cleanedHtml = modificationResult.object.newContent || "";
-      cleanedHtml = cleanedHtml
-        .replace(/^```html\s*/i, "")
-        .replace(/^```\s*/i, "")
-        .replace(/```\s*$/, "")
-        .trim();
 
       const chapterModificationPayload = {
         chapterIndex: resolved.targetIndex,
         ...(resolved.targetChapter?.id !== undefined && { chapterId: resolved.targetChapter.id }),
         chapterTitle: resolved.targetTitle,
-        newContent: cleanedHtml,
-        summary: modificationResult.object.summary
+        newContent: patchRes.updatedHtml,
+        summary: obj.summary,
+        operation: patchRes.operation,
+        beforeHtml: patchRes.beforeHtml,
+        afterHtml: patchRes.afterHtml,
       };
 
       return NextResponse.json({
         intent: "MODIFY_CHAPTER",
-        chatSummary: modificationResult.object.chatSummary,
-        message: modificationResult.object.chatSummary,
-        text: modificationResult.object.chatSummary,
+        chatSummary: obj.chatSummary,
+        message: obj.chatSummary,
+        text: obj.chatSummary,
         chapterModification: chapterModificationPayload
       });
     }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { countHtmlWords, syncProjectWordCount } from "@/lib/book/syncWordCount";
 
 interface IncomingChapter {
   number: number;
@@ -47,7 +48,7 @@ export async function POST(
 
     const rows = chapters.map((chapter) => {
       const content = chapter.content || "";
-      const wordCount = content.trim().split(/\s+/).filter(Boolean).length;
+      const wordCount = countHtmlWords(content);
       return {
         project_id: projectId,
         number: chapter.number,
@@ -75,10 +76,7 @@ export async function POST(
       throw insertError;
     }
 
-    await supabase
-      .from("projects")
-      .update({ updated_at: new Date().toISOString() })
-      .eq("id", projectId);
+    await syncProjectWordCount(supabase, projectId);
 
     return NextResponse.json({ chapters: insertedChapters });
   } catch (error: any) {
