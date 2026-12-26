@@ -59,7 +59,7 @@ export default function BookFrontMatter({
   const pairing = bookFontPairing(category);
   const bodyFamily = cssFamilyForPdfKey(style.bodyFont || pairing.body);
   const displayFamily = cssFamilyForPdfKey(style.headingFont || pairing.display);
-  const accent = style.accentColor || "#b08d57";
+  const accent = style.accentColor || "#1f2937";
 
   const entries = useMemo(() => bookTocEntries(chapters, workType), [chapters, workType]);
   const heading = useMemo(() => tocHeading(chapters), [chapters]);
@@ -202,7 +202,7 @@ export default function BookFrontMatter({
               ) : (
                 <button type="button" onClick={onEditInfo} className="mt-3 text-[11px] font-bold text-neutral-400 border border-dashed border-neutral-300 rounded-lg px-2 py-1 hover:text-secondary">+ Ajouter un sous-titre</button>
               )}
-              {layout.ornaments && <p style={{ color: accent, fontSize: pt(18), marginTop: pt(30) }}>❦</p>}
+              {layout.ornaments && <p style={{ color: accent, fontSize: pt(14), letterSpacing: pt(4), marginTop: pt(30) }}>* * *</p>}
               {author ? (
                 <p style={{ fontFamily: `'${displayFamily}', Georgia, serif`, fontSize: pt(compact ? 12 : 14), letterSpacing: pt(1.5), color: "#333", marginTop: pt(layout.ornaments ? 40 : 60) }}>{author}</p>
               ) : (
