@@ -73,6 +73,7 @@ export interface ChapterModificationPayload {
   chapterIndex: number;
   chapterId?: string | number;
   chapterTitle?: string;
+  newChapterTitle?: string;
   summary: string;
   newContent?: string;
   previousContent?: string;
@@ -144,11 +145,12 @@ function RedactionContent() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [mobileView, setMobileView] = useState<"editor" | "chat">("editor");
 
-  // Chat Panel Resizing & Collapsing State (ouvert par défaut en mode Iris Studio façon Claude)
+  // Chat Panel Resizing & Collapsing State (ouvert à droite par défaut en mode Live)
   const [chatWidth, setChatWidth] = useState(410);
   const [isResizing, setIsResizing] = useState(false);
   const [isChatCollapsed, setIsChatCollapsed] = useState(false);
-  const [reviewDiffMode, setReviewDiffMode] = useState(true);
+  // Par défaut false = Mode Live ⚡ (modifie en direct dans l'éditeur + scroll/surlignage + bandeau Garder/Annuler)
+  const [reviewDiffMode, setReviewDiffMode] = useState(false);
   const [pendingDiff, setPendingDiff] = useState<PendingStudioDiff | null>(null);
   const [isFullPreviewOpen, setIsFullPreviewOpen] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -725,13 +727,12 @@ function RedactionContent() {
     };
   }, [currentProjectId]);
 
-  // Resizing Handler via Mouse Drag (panneau Chat à gauche façon Claude)
+  // Resizing Handler via Mouse Drag (panneau Chat à droite)
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
       if (!isResizing) return;
-      const rectLeft = workspaceRef.current?.getBoundingClientRect().left ?? 0;
-      const newWidth = e.clientX - rectLeft;
-      if (newWidth >= 300 && newWidth <= 640) {
+      const newWidth = window.innerWidth - e.clientX;
+      if (newWidth >= 300 && newWidth <= 680) {
         setChatWidth(newWidth);
       }
     };
@@ -781,20 +782,26 @@ function RedactionContent() {
     [currentProjectId]
   );
 
-  // Accepte la proposition Diff en attente et l'applique au chapitre
+  // Accepte (ou garde) la proposition Diff et l'applique au chapitre si pas encore en live
   const handleAcceptPendingDiff = useCallback(() => {
     if (!pendingDiff) return;
-    const { messageId, chapterIndex, proposedContent } = pendingDiff;
-    setActiveChapterIndex(chapterIndex);
-    setChapters((prev) => {
-      const updated = [...prev];
-      if (chapterIndex >= 0 && chapterIndex < updated.length) {
-        locallyEditedIdsRef.current.add(updated[chapterIndex].id);
-        updated[chapterIndex] = { ...updated[chapterIndex], content: proposedContent };
-      }
-      return updated;
-    });
-    setSaveStatus("saving");
+    const { messageId, chapterIndex, proposedContent, afterHtml, appliedLive } = pendingDiff;
+    if (!appliedLive) {
+      setActiveChapterIndex(chapterIndex);
+      setChapters((prev) => {
+        const updated = [...prev];
+        if (chapterIndex >= 0 && chapterIndex < updated.length) {
+          locallyEditedIdsRef.current.add(updated[chapterIndex].id);
+          updated[chapterIndex] = { ...updated[chapterIndex], content: proposedContent };
+        }
+        return updated;
+      });
+      setSaveStatus("saving");
+      setTimeout(() => {
+        editorRef.current?.replaceContent(proposedContent);
+        if (afterHtml) setTimeout(() => editorRef.current?.scrollToText(afterHtml), 100);
+      }, 50);
+    }
     setMessages((prev) =>
       prev.map((m) =>
         m.id === messageId && m.chapterModification
@@ -803,15 +810,26 @@ function RedactionContent() {
       )
     );
     setPendingDiff(null);
-    setTimeout(() => {
-      editorRef.current?.replaceContent(proposedContent);
-    }, 50);
   }, [pendingDiff]);
 
-  // Refuse la proposition Diff sans altérer le manuscrit
+  // Refuse (ou annule si déjà appliqué en live) la proposition Diff
   const handleRejectPendingDiff = useCallback(() => {
     if (!pendingDiff) return;
-    const { messageId } = pendingDiff;
+    const { messageId, chapterIndex, previousContent, appliedLive } = pendingDiff;
+    if (appliedLive) {
+      setChapters((prev) => {
+        const updated = [...prev];
+        if (chapterIndex >= 0 && chapterIndex < updated.length) {
+          locallyEditedIdsRef.current.add(updated[chapterIndex].id);
+          updated[chapterIndex] = { ...updated[chapterIndex], content: previousContent };
+        }
+        return updated;
+      });
+      setSaveStatus("saving");
+      setTimeout(() => {
+        editorRef.current?.replaceContent(previousContent);
+      }, 50);
+    }
     setMessages((prev) =>
       prev.map((m) =>
         m.id === messageId && m.chapterModification
@@ -1057,8 +1075,12 @@ function RedactionContent() {
             }
 
             if (modPayload.newContent !== undefined) {
+              const shouldRenameChapter =
+                Boolean(modPayload.newChapterTitle) &&
+                !/^\s*livre complet\s*$/i.test(targetChap?.title || "");
+
               if (reviewDiffMode) {
-                // Mode Diff façon Claude : propose la modification dans le bandeau Diff (Accepter / Refuser)
+                // Mode Validation avant application : affiche le bandeau Diff (Accepter / Refuser)
                 setPendingDiff({
                   messageId: aiMsgId,
                   chapterIndex: targetIndex,
@@ -1069,24 +1091,43 @@ function RedactionContent() {
                   afterHtml: modPayload.afterHtml || modPayload.newContent,
                   previousContent: modPayload.previousContent,
                   proposedContent: modPayload.newContent,
+                  appliedLive: false,
                 });
               } else {
-                // Mode Direct : applique immédiatement avec Undo en 1 clic
+                // Mode Live ⚡ : applique immédiatement dans l'éditeur, scrolle & surligne en direct,
+                // et affiche le bandeau Diff (Garder / Annuler en 1 clic) !
                 setChapters(prev => {
                   const updated = [...prev];
                   if (targetIndex >= 0 && targetIndex < updated.length) {
                     locallyEditedIdsRef.current.add(updated[targetIndex].id);
                     updated[targetIndex] = {
                       ...updated[targetIndex],
+                      ...(shouldRenameChapter ? { title: modPayload.newChapterTitle! } : {}),
                       content: modPayload.newContent!
                     };
                   }
                   return updated;
                 });
                 setSaveStatus("saving");
+                setPendingDiff({
+                  messageId: aiMsgId,
+                  chapterIndex: targetIndex,
+                  chapterTitle: modPayload.chapterTitle,
+                  operation: modPayload.operation || "replace_passage",
+                  summary: modPayload.summary,
+                  beforeHtml: modPayload.beforeHtml || "",
+                  afterHtml: modPayload.afterHtml || modPayload.newContent,
+                  previousContent: modPayload.previousContent,
+                  proposedContent: modPayload.newContent,
+                  appliedLive: true,
+                });
+                const scrollTarget = modPayload.afterHtml || modPayload.newChapterTitle || "";
                 setTimeout(() => {
                   editorRef.current?.replaceContent(modPayload.newContent!);
-                }, 50);
+                  if (scrollTarget) {
+                    setTimeout(() => editorRef.current?.scrollToText(scrollTarget), 120);
+                  }
+                }, 60);
               }
             }
           }
@@ -2696,420 +2737,9 @@ function RedactionContent() {
           </button>
         </div>
 
-        {/* 3. IRIS STUDIO — SPLIT WORKSPACE FAÇON CLAUDE (CHAT À GAUCHE, MANUSCRIT LIVE À DROITE) */}
+        {/* 3. IRIS STUDIO — SPLIT WORKSPACE (MANUSCRIT LIVE AU CENTRE, CHAT IRIS À DROITE) */}
         <div ref={workspaceRef} className="flex-1 flex flex-col xl:flex-row overflow-hidden relative pb-20 md:pb-0">
-          {/* ================= 3A. AI CHAT ASSISTANT PANEL (LEFT SIDE, RESIZABLE) ================= */}
-          {!isChatCollapsed && (
-            <aside
-              className={`h-full bg-[#FAF9F7] dark:bg-neutral-900 border-r border-neutral-200/80 dark:border-neutral-800 flex-col shrink-0 relative z-10 w-full xl:w-[var(--chat-width)] ${
-                mobileView === "chat" ? "flex" : "hidden xl:flex"
-              }`}
-              style={{ '--chat-width': `${chatWidth}px` } as React.CSSProperties}
-            >
-              {/* Chat Header */}
-              <div className="p-3.5 border-b border-neutral-200/70 dark:border-neutral-800 bg-white/90 dark:bg-neutral-900 flex items-center justify-between shrink-0 gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
-                  <span className="font-heading font-extrabold text-xs sm:text-sm text-neutral-900 dark:text-neutral-100 truncate">
-                    Iris Studio
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setReviewDiffMode((v) => !v)}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer ${
-                      reviewDiffMode
-                        ? "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100"
-                        : "bg-orange-50 border-orange-200 text-secondary hover:bg-orange-100"
-                    }`}
-                    title={
-                      reviewDiffMode
-                        ? "Mode Validation Diff actif : vous validez (Accepter / Refuser) chaque retouche d'Iris"
-                        : "Mode Direct : Iris applique ses retouches directement (avec Annuler en 1 clic)"
-                    }
-                  >
-                    {reviewDiffMode ? "Diff ✓" : "Direct"}
-                  </button>
-
-                  <select
-                    value={selectedAiModel}
-                    onChange={(e) => setSelectedAiModel(e.target.value)}
-                    className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 text-[11px] font-bold px-2 py-1 rounded-lg outline-none cursor-pointer hover:border-secondary transition-all"
-                    title="Choisir le modèle d'IA"
-                  >
-                    <option value="gemini-3.6-flash">Auto / Rapide</option>
-                    <option value="gpt-4o">ChatGPT (GPT-4o)</option>
-                    <option value="claude-sonnet-5">Claude Sonnet</option>
-                  </select>
-
-                  <button
-                    onClick={() => {
-                      const newVal = !useWebSearch;
-                      setUseWebSearch(newVal);
-                      if (currentProjectId) {
-                        localStorage.setItem(`iris_web_search_${currentProjectId}`, String(newVal));
-                      }
-                    }}
-                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
-                      useWebSearch
-                        ? "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100"
-                        : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-800 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                    }`}
-                    title={useWebSearch ? "Recherche web activée" : "Recherche web désactivée"}
-                  >
-                    <span className="material-symbols-outlined text-sm">{useWebSearch ? "travel_explore" : "explore_off"}</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      if (confirm("Voulez-vous effacer l'historique de cette discussion pour recommencer à zéro ?")) {
-                        const welcomeMsg: Message = {
-                          id: Date.now(),
-                          sender: "ai",
-                          text: `Bonjour ! Je suis Iris IA, votre co-auteur sur "${bookTitle}". Que voulez-vous modifier ou ajouter ?`,
-                          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                        };
-                        setMessages([welcomeMsg]);
-                        setPendingDiff(null);
-                        if (currentProjectId) {
-                          if (typeof window !== "undefined") localStorage.removeItem(`iris_chat_history_${currentProjectId}`);
-                          void fetch(`/api/projects/${currentProjectId}/messages`, { method: "DELETE" }).catch(() => {});
-                        }
-                      }
-                    }}
-                    className="p-1 rounded-lg text-neutral-400 hover:text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/60 transition-colors cursor-pointer"
-                    title="Réinitialiser et effacer la discussion"
-                  >
-                    <span className="material-symbols-outlined text-base">delete_sweep</span>
-                  </button>
-
-                  <button
-                    onClick={() => setIsChatCollapsed(true)}
-                    className="p-1 rounded-lg text-neutral-400 hover:text-neutral-800 dark:text-neutral-200 hover:bg-neutral-200/60 transition-colors cursor-pointer"
-                    title="Passer en mode Écriture Focus (masquer le chat)"
-                  >
-                    <span className="material-symbols-outlined text-lg">left_panel_close</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Chat Messages Feed */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col gap-1.5 max-w-[95%] ${
-                      msg.sender === "user" ? "ml-auto items-end" : "items-start"
-                    }`}
-                  >
-                    <div
-                      className={`p-3.5 rounded-2xl shadow-2xs whitespace-pre-wrap ${
-                        msg.sender === "user"
-                          ? "bg-[#C84B31] text-white rounded-tr-xs chat-bubble-user font-medium text-xs sm:text-[13px]"
-                          : "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 rounded-tl-xs chat-bubble-text border border-neutral-200/80 dark:border-neutral-700 text-xs sm:text-[13px]"
-                      }`}
-                    >
-                      {msg.sender === "ai" ? (
-                        <div className="prose prose-sm prose-neutral dark:prose-invert max-w-none [&>p]:my-1 [&>ul]:my-1 [&>ol]:my-1 [&>li]:my-0.5">
-                          <ReactMarkdown>{msg.text}</ReactMarkdown>
-                        </div>
-                      ) : (
-                        msg.text
-                      )}
-
-                      {/* Aperçu d'illustration IA générée depuis le chat */}
-                      {msg.generatedImageUrl && (
-                        <div className="mt-3 rounded-xl overflow-hidden border border-neutral-200 dark:border-neutral-700 bg-neutral-100">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={msg.generatedImageUrl} alt="Illustration générée par Iris" className="w-full max-h-48 object-cover" />
-                        </div>
-                      )}
-
-                      {/* Insertion Button if AI proposed manuscript text or image */}
-                      {msg.suggestedTextToInsert && (
-                        <div className="mt-3 pt-2.5 border-t border-neutral-200/80 dark:border-neutral-700 flex justify-end">
-                          <button
-                            onClick={() => handleInsertIntoManuscript(msg.suggestedTextToInsert!)}
-                            className="bg-[#FDF3F1] hover:bg-orange-100 border border-[#F4C5BC] text-[#C84B31] text-xs font-bold px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-sm">add_to_photos</span>
-                            <span>Insérer dans le chapitre</span>
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Carte d'Artefact d'Édition façon Claude */}
-                      {msg.chapterModification && (
-                        <div className={`mt-3 flex flex-col gap-2 p-3 rounded-xl border shadow-2xs ${
-                          msg.chapterModification.reviewStatus === "pending"
-                            ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800"
-                            : msg.chapterModification.isUndone || msg.chapterModification.reviewStatus === "rejected"
-                            ? "bg-neutral-50/90 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700"
-                            : "bg-blue-50/70 dark:bg-blue-950/30 border-blue-200/90 dark:border-blue-800"
-                        }`}>
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className={`material-symbols-outlined text-base ${
-                                msg.chapterModification.reviewStatus === "pending"
-                                  ? "text-emerald-600"
-                                  : msg.chapterModification.isUndone
-                                  ? "text-neutral-400"
-                                  : "text-[#1b6df9]"
-                              }`}>
-                                {msg.chapterModification.reviewStatus === "pending"
-                                  ? "difference"
-                                  : msg.chapterModification.isUndone
-                                  ? "undo"
-                                  : "check_circle"}
-                              </span>
-                              <span className="text-xs font-extrabold text-neutral-900 dark:text-neutral-100 truncate">
-                                {msg.chapterModification.reviewStatus === "pending"
-                                  ? "Proposition à valider • "
-                                  : msg.chapterModification.reviewStatus === "rejected"
-                                  ? "Refusée • "
-                                  : msg.chapterModification.isUndone
-                                  ? "Annulée • "
-                                  : "Appliquée • "}
-                                <span className="text-[#C84B31] font-extrabold">
-                                  {msg.chapterModification.chapterTitle || `Chapitre ${msg.chapterModification.chapterIndex + 1}`}
-                                </span>
-                              </span>
-                            </div>
-                          </div>
-
-                          {msg.chapterModification.summary && (
-                            <p className="text-[11px] text-neutral-700 dark:text-neutral-300 font-medium leading-relaxed font-body">
-                              {msg.chapterModification.summary}
-                            </p>
-                          )}
-
-                          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1.5 border-t border-neutral-200/60 dark:border-neutral-700">
-                            {msg.chapterModification.reviewStatus === "pending" && pendingDiff?.messageId === msg.id ? (
-                              <>
-                                <button
-                                  onClick={handleRejectPendingDiff}
-                                  className="bg-white dark:bg-neutral-900 hover:bg-red-50 text-red-600 border border-red-200 text-xs font-bold px-2.5 py-1 rounded-lg transition-all cursor-pointer"
-                                >
-                                  ✕ Refuser
-                                </button>
-                                <button
-                                  onClick={handleAcceptPendingDiff}
-                                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1 rounded-lg transition-all shadow-2xs cursor-pointer"
-                                >
-                                  ✓ Accepter
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                {!msg.chapterModification.isUndone && msg.chapterModification.previousContent !== undefined && (
-                                  <button
-                                    onClick={() => handleUndoModification(msg.id, msg.chapterModification!)}
-                                    className="bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-300 text-xs font-bold px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
-                                    title="Restaurer la version précédente"
-                                  >
-                                    <span className="material-symbols-outlined text-sm text-neutral-500">undo</span>
-                                    <span>Annuler</span>
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => handleGoToChapter(msg.chapterModification!.chapterIndex)}
-                                  className="bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 text-xs font-bold px-3 py-1 rounded-lg transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
-                                >
-                                  <span>Voir</span>
-                                  <span className="material-symbols-outlined text-sm">arrow_forward</span>
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    <span className="text-[10px] text-neutral-400 font-mono font-bold tracking-wider px-1">
-                      {msg.sender === "user" ? "VOUS" : "IRIS IA"} • {msg.time}
-                    </span>
-                  </div>
-                ))}
-
-                {isAiThinking && (
-                  <div className="flex items-center gap-2 text-xs font-semibold text-neutral-500 p-2 bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200/70 w-fit">
-                    <span className="material-symbols-outlined text-base text-secondary animate-spin">
-                      progress_activity
-                    </span>
-                    <span>Iris travaille sur votre manuscrit…</span>
-                  </div>
-                )}
-                <div ref={chatBottomRef} />
-              </div>
-
-              {/* Quick Studio Action Chips */}
-              <div className="px-3 py-2 bg-white/80 dark:bg-neutral-900 border-t border-neutral-200/70 dark:border-neutral-800 flex flex-wrap gap-1.5 shrink-0">
-                <button
-                  onClick={() => handleSendMessage("Ajoute un exemple concret avec des montants en FCFA dans ce chapitre")}
-                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
-                >
-                  + Exemple FCFA
-                </button>
-                <button
-                  onClick={() => handleSendMessage("Ajoute une checklist actionnable en fin de ce chapitre")}
-                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
-                >
-                  + Checklist
-                </button>
-                <button
-                  onClick={() => handleSendMessage("Rends l'introduction de ce chapitre plus accrocheuse")}
-                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
-                >
-                  Améliorer l&apos;accroche
-                </button>
-                <button
-                  onClick={() => handleSendMessage(`Génère une illustration éditoriale pour illustrer : ${currentChapter?.title || bookTitle}`)}
-                  className="px-2.5 py-1 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800 hover:bg-orange-100 rounded-full text-[11px] font-bold text-[#C84B31] transition-all cursor-pointer"
-                >
-                  ✨ Illustrer
-                </button>
-              </div>
-
-              {/* Chat Input Bar */}
-              <div className="p-3 bg-white dark:bg-neutral-900 border-t border-neutral-200/80 dark:border-neutral-800 shrink-0">
-                {/* Pastille du passage sélectionné (édition ciblée) */}
-                {attachedSelection && (
-                  <div className="mb-2 flex items-start gap-2 bg-orange-50 border border-orange-200 rounded-xl px-3 py-2">
-                    <span className="material-symbols-outlined text-secondary text-base mt-0.5">content_cut</span>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[11px] font-bold text-secondary">Passage sélectionné</p>
-                      <p className="text-[11px] text-neutral-600 dark:text-neutral-400 line-clamp-2 italic">
-                        « {attachedSelection.text.slice(0, 140)}{attachedSelection.text.length > 140 ? "…" : ""} »
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setAttachedSelection(null)}
-                      className="text-neutral-400 hover:text-neutral-700 dark:text-neutral-300 text-xs"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
-                {/* Documents analysés joints au chat */}
-                {(chatAttachments.length > 0 || isAnalyzingChatFile) && (
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {chatAttachments.map((att, idx) => (
-                      <span key={idx} className="inline-flex items-center gap-1.5 bg-blue-50 border border-blue-200 rounded-full pl-2.5 pr-1.5 py-1 text-[11px] font-bold text-blue-800 max-w-[200px]">
-                        <span className="material-symbols-outlined text-sm">description</span>
-                        <span className="truncate">{att.name}</span>
-                        <button
-                          onClick={() => setChatAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                          className="p-0.5 rounded-full hover:bg-white dark:bg-neutral-900 text-blue-500 hover:text-red-500 transition-colors shrink-0"
-                          title="Retirer ce document"
-                        >
-                          <span className="material-symbols-outlined text-sm">close</span>
-                        </button>
-                      </span>
-                    ))}
-                    {isAnalyzingChatFile && (
-                      <span className="inline-flex items-center gap-1.5 bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-full px-2.5 py-1 text-[11px] font-bold text-neutral-600 dark:text-neutral-400">
-                        <span className="material-symbols-outlined text-sm animate-spin">progress_activity</span>
-                        Analyse du document…
-                      </span>
-                    )}
-                  </div>
-                )}
-                {chatAnalyzeError && (
-                  <p className="mb-2 text-[11px] text-red-600 font-medium">{chatAnalyzeError}</p>
-                )}
-
-                <input
-                  ref={chatFileInputRef}
-                  type="file"
-                  accept=".pdf,.docx,.epub,.txt,.md,.markdown"
-                  className="hidden"
-                  onChange={(e) => { handleChatFile(e.target.files?.[0] || null); e.target.value = ""; }}
-                />
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleSendMessage();
-                  }}
-                  className={`relative flex items-center bg-[#FAF9F7] dark:bg-neutral-800/50 border rounded-2xl px-2 py-2 focus-within:ring-2 focus-within:ring-secondary/20 focus-within:border-secondary transition-all ${attachedSelection ? "border-secondary/60" : "border-neutral-200 dark:border-neutral-700"}`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => chatFileInputRef.current?.click()}
-                    disabled={isAnalyzingChatFile}
-                    title="Joindre un document de référence à analyser (20 pièces)"
-                    className="w-8 h-8 rounded-xl flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:hover:bg-neutral-900 transition-colors shrink-0 disabled:opacity-50"
-                  >
-                    <span className="material-symbols-outlined text-xl">add</span>
-                  </button>
-
-                  <input
-                    type="text"
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    placeholder={
-                      isListening
-                        ? "Écoute en cours, dictez votre message…"
-                        : attachedSelection
-                        ? "Ex: rends ce passage plus percutant..."
-                        : "Demandez à Iris d'éditer, enrichir ou illustrer ce chapitre…"
-                    }
-                    className="flex-1 min-w-0 bg-transparent border-none outline-none text-xs font-medium text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 py-1 px-1"
-                  />
-
-                  {micSupported && (
-                    <button
-                      type="button"
-                      onClick={toggleMic}
-                      title={isListening ? "Arrêter la dictée" : "Dicter à la voix"}
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-all ${
-                        isListening
-                          ? "bg-red-500 text-white animate-pulse"
-                          : "text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:hover:bg-neutral-900"
-                      }`}
-                    >
-                      <span className="material-symbols-outlined text-lg">{isListening ? "stop" : "mic"}</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="submit"
-                    className="bg-[#C84B31] text-white p-2 rounded-xl flex items-center justify-center hover:opacity-90 active:scale-95 transition-all ml-1 shadow-2xs shrink-0 cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-base">send</span>
-                  </button>
-                </form>
-
-                {isListening && (
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 italic px-2 pt-1.5" aria-live="polite">
-                    {micInterim ? `« ${micInterim} »` : "Parlez, j'écoute…"}
-                  </p>
-                )}
-                {micError && (
-                  <p className="text-[11px] font-semibold text-red-600 bg-red-50 border border-red-100 rounded-lg px-2.5 py-1.5 mt-1.5">
-                    {micError}
-                  </p>
-                )}
-              </div>
-            </aside>
-          )}
-
-          {/* ================= 3B. DRAGGABLE RESIZER HANDLE (DESKTOP ONLY) ================= */}
-          {!isChatCollapsed && (
-            <div
-              onMouseDown={() => setIsResizing(true)}
-              className={`hidden xl:flex w-1.5 hover:w-2 bg-neutral-200/70 hover:bg-secondary cursor-col-resize transition-all shrink-0 z-20 items-center justify-center group ${
-                isResizing ? "bg-secondary w-2" : ""
-              }`}
-              title="Glisser pour ajuster la largeur d'Iris Studio"
-            >
-              <div className="w-1 h-8 rounded-full bg-neutral-400 group-hover:bg-white transition-colors"></div>
-            </div>
-          )}
-
-          {/* ================= 3C. LIVE MANUSCRIPT CANVAS (RIGHT SIDE, MAIN AREA) ================= */}
+          {/* ================= 3A. LIVE MANUSCRIPT CANVAS (MIDDLE / MAIN AREA) ================= */}
           <div className={`flex-1 flex flex-col h-full overflow-hidden min-w-0 ${
             mobileView === "editor" ? "flex" : "hidden xl:flex"
           }`}>
@@ -3189,6 +2819,419 @@ function RedactionContent() {
               onFileSelected={handleFileSelectedForImport}
             />
           </div>
+
+          {/* ================= 3B. DRAGGABLE RESIZER HANDLE (DESKTOP ONLY) ================= */}
+          {!isChatCollapsed && (
+            <div
+              onMouseDown={() => setIsResizing(true)}
+              className={`hidden xl:flex w-1.5 hover:w-2 bg-neutral-200/70 hover:bg-secondary cursor-col-resize transition-all shrink-0 z-20 items-center justify-center group ${
+                isResizing ? "bg-secondary w-2" : ""
+              }`}
+              title="Glisser pour ajuster la largeur du chat Iris"
+            >
+              <div className="w-1 h-8 rounded-full bg-neutral-400 group-hover:bg-white transition-colors"></div>
+            </div>
+          )}
+
+          {/* ================= 3C. AI CHAT ASSISTANT PANEL (RIGHT SIDE, RESIZABLE) ================= */}
+          {!isChatCollapsed && (
+            <aside
+              className={`h-full bg-[#FAF9F7] dark:bg-neutral-900 border-l border-neutral-200/80 dark:border-neutral-800 flex-col shrink-0 relative shadow-lg z-10 w-full xl:w-[var(--chat-width)] ${
+                mobileView === "chat" ? "flex" : "hidden xl:flex"
+              }`}
+              style={{ '--chat-width': `${chatWidth}px` } as React.CSSProperties}
+            >
+              {/* Chat Header */}
+              <div className="p-3.5 border-b border-neutral-200/70 dark:border-neutral-800 bg-white/90 dark:bg-neutral-900 flex items-center justify-between shrink-0 gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                  <span className="font-heading font-extrabold text-xs sm:text-sm text-neutral-900 dark:text-neutral-100 truncate">
+                    Iris Studio
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReviewDiffMode((v) => !v)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer ${
+                      !reviewDiffMode
+                        ? "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100"
+                        : "bg-orange-50 border-orange-200 text-secondary hover:bg-orange-100"
+                    }`}
+                    title={
+                      !reviewDiffMode
+                        ? "Mode Live ⚡ actif : Iris modifie en direct dans l'éditeur (avec Garder / Annuler)"
+                        : "Mode Validation Diff : vous validez avant qu'Iris modifie le texte"
+                    }
+                  >
+                    {!reviewDiffMode ? "Live ⚡" : "Valider"}
+                  </button>
+
+                  <select
+                    value={selectedAiModel}
+                    onChange={(e) => setSelectedAiModel(e.target.value)}
+                    className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 text-[11px] font-bold px-2 py-1 rounded-lg outline-none cursor-pointer hover:border-secondary transition-all"
+                    title="Choisir le modèle d'IA"
+                  >
+                    <option value="gemini-3.6-flash">Auto / Rapide</option>
+                    <option value="gpt-4o">ChatGPT (GPT-4o)</option>
+                    <option value="claude-sonnet-5">Claude Sonnet</option>
+                  </select>
+
+                  <button
+                    onClick={() => {
+                      const newVal = !useWebSearch;
+                      setUseWebSearch(newVal);
+                      if (currentProjectId) {
+                        localStorage.setItem(`iris_web_search_${currentProjectId}`, String(newVal));
+                      }
+                    }}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                      useWebSearch
+                        ? "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100"
+                        : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-800 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                    }`}
+                    title={useWebSearch ? "Recherche web activée" : "Recherche web désactivée"}
+                  >
+                    <span className="material-symbols-outlined text-sm">{useWebSearch ? "travel_explore" : "explore_off"}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      if (confirm("Voulez-vous effacer l'historique de cette discussion pour recommencer à zéro ?")) {
+                        const welcomeMsg: Message = {
+                          id: Date.now(),
+                          sender: "ai",
+                          text: `Bonjour ! Je suis Iris IA, votre co-auteur sur "${bookTitle}". Que voulez-vous modifier ou ajouter ?`,
+                          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                        };
+                        setMessages([welcomeMsg]);
+                        setPendingDiff(null);
+                        if (currentProjectId) {
+                          if (typeof window !== "undefined") localStorage.removeItem(`iris_chat_history_${currentProjectId}`);
+                          void fetch(`/api/projects/${currentProjectId}/messages`, { method: "DELETE" }).catch(() => {});
+                        }
+                      }
+                    }}
+                    className="p-1 rounded-lg text-neutral-400 hover:text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/60 transition-colors cursor-pointer"
+                    title="Réinitialiser et effacer la discussion"
+                  >
+                    <span className="material-symbols-outlined text-base">delete_sweep</span>
+                  </button>
+
+                  <button
+                    onClick={() => setIsChatCollapsed(true)}
+                    className="p-1 rounded-lg text-neutral-400 hover:text-neutral-800 dark:text-neutral-200 hover:bg-neutral-200/60 transition-colors cursor-pointer"
+                    title="Masquer le panneau de chat"
+                  >
+                    <span className="material-symbols-outlined text-lg">close</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Chat Messages Feed */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col gap-1.5 max-w-[95%] ${
+                      msg.sender === "user" ? "ml-auto items-end" : "items-start"
+                    }`}
+                  >
+                    <div
+                      className={`p-3.5 rounded-2xl shadow-2xs whitespace-pre-wrap ${
+                        msg.sender === "user"
+                          ? "bg-[#C84B31] text-white rounded-tr-xs chat-bubble-user font-medium text-xs sm:text-[13px]"
+                          : "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 rounded-tl-xs chat-bubble-text border border-neutral-200/80 dark:border-neutral-700 text-xs sm:text-[13px]"
+                      }`}
+                    >
+                      {msg.sender === "ai" ? (
+                        <div className="prose prose-sm prose-neutral dark:prose-invert max-w-none [&>p]:my-1 [&>ul]:my-1 [&>ol]:my-1 [&>li]:my-0.5">
+                          <ReactMarkdown>{msg.text}</ReactMarkdown>
+                        </div>
+                      ) : (
+                        msg.text
+                      )}
+
+                      {/* Aperçu d'illustration IA générée depuis le chat */}
+                      {msg.generatedImageUrl && (
+                        <div className="mt-3 rounded-xl overflow-hidden border border-neutral-200 dark:border-neutral-700 bg-neutral-100">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={msg.generatedImageUrl} alt="Illustration générée par Iris" className="w-full max-h-48 object-cover" />
+                        </div>
+                      )}
+
+                      {/* Insertion Button if AI proposed manuscript text or image */}
+                      {msg.suggestedTextToInsert && (
+                        <div className="mt-3 pt-2.5 border-t border-neutral-200/80 dark:border-neutral-700 flex justify-end">
+                          <button
+                            onClick={() => handleInsertIntoManuscript(msg.suggestedTextToInsert!)}
+                            className="bg-[#FDF3F1] hover:bg-orange-100 border border-[#F4C5BC] text-[#C84B31] text-xs font-bold px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-sm">add_to_photos</span>
+                            <span>Insérer dans le chapitre</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Carte d'Artefact d'Édition façon Claude */}
+                      {msg.chapterModification && (
+                        <div className={`mt-3 flex flex-col gap-2 p-3 rounded-xl border shadow-2xs ${
+                          msg.chapterModification.reviewStatus === "pending"
+                            ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800"
+                            : msg.chapterModification.isUndone || msg.chapterModification.reviewStatus === "rejected"
+                            ? "bg-neutral-50/90 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700"
+                            : "bg-blue-50/70 dark:bg-blue-950/30 border-blue-200/90 dark:border-blue-800"
+                        }`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className={`material-symbols-outlined text-base ${
+                                msg.chapterModification.reviewStatus === "pending"
+                                  ? "text-emerald-600"
+                                  : msg.chapterModification.isUndone
+                                  ? "text-neutral-400"
+                                  : "text-[#1b6df9]"
+                              }`}>
+                                {msg.chapterModification.reviewStatus === "pending"
+                                  ? "difference"
+                                  : msg.chapterModification.isUndone
+                                  ? "undo"
+                                  : "check_circle"}
+                              </span>
+                              <span className="text-xs font-extrabold text-neutral-900 dark:text-neutral-100 truncate">
+                                {msg.chapterModification.reviewStatus === "pending"
+                                  ? "Proposition à valider • "
+                                  : msg.chapterModification.reviewStatus === "rejected"
+                                  ? "Annulée • "
+                                  : msg.chapterModification.isUndone
+                                  ? "Annulée • "
+                                  : "Modifié en direct • "}
+                                <span className="text-[#C84B31] font-extrabold">
+                                  {msg.chapterModification.chapterTitle || `Chapitre ${msg.chapterModification.chapterIndex + 1}`}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+
+                          {msg.chapterModification.summary && (
+                            <p className="text-[11px] text-neutral-700 dark:text-neutral-300 font-medium leading-relaxed font-body">
+                              {msg.chapterModification.summary}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1.5 border-t border-neutral-200/60 dark:border-neutral-700">
+                            {msg.chapterModification.reviewStatus === "pending" && pendingDiff?.messageId === msg.id ? (
+                              <>
+                                <button
+                                  onClick={handleRejectPendingDiff}
+                                  className="bg-white dark:bg-neutral-900 hover:bg-red-50 text-red-600 border border-red-200 text-xs font-bold px-2.5 py-1 rounded-lg transition-all cursor-pointer"
+                                >
+                                  ✕ Refuser
+                                </button>
+                                <button
+                                  onClick={handleAcceptPendingDiff}
+                                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1 rounded-lg transition-all shadow-2xs cursor-pointer"
+                                >
+                                  ✓ Accepter
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                {!msg.chapterModification.isUndone && msg.chapterModification.previousContent !== undefined && (
+                                  <button
+                                    onClick={() => handleUndoModification(msg.id, msg.chapterModification!)}
+                                    className="bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-300 text-xs font-bold px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
+                                    title="Restaurer la version précédente"
+                                  >
+                                    <span className="material-symbols-outlined text-sm text-neutral-500">undo</span>
+                                    <span>Annuler</span>
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => {
+                                    handleGoToChapter(msg.chapterModification!.chapterIndex);
+                                    const snippet = msg.chapterModification!.afterHtml || msg.chapterModification!.newChapterTitle || "";
+                                    if (snippet) setTimeout(() => editorRef.current?.scrollToText(snippet), 150);
+                                  }}
+                                  className="bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 text-xs font-bold px-3 py-1 rounded-lg transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                                >
+                                  <span>Voir dans le texte</span>
+                                  <span className="material-symbols-outlined text-sm">arrow_forward</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-neutral-400 font-mono font-bold tracking-wider px-1">
+                      {msg.sender === "user" ? "VOUS" : "IRIS IA"} • {msg.time}
+                    </span>
+                  </div>
+                ))}
+
+                {isAiThinking && (
+                  <div className="flex items-center gap-2 text-xs font-semibold text-neutral-500 p-2 bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200/70 w-fit">
+                    <span className="material-symbols-outlined text-base text-secondary animate-spin">
+                      progress_activity
+                    </span>
+                    <span>Iris modifie votre manuscrit…</span>
+                  </div>
+                )}
+                <div ref={chatBottomRef} />
+              </div>
+
+              {/* Quick Studio Action Chips */}
+              <div className="px-3 py-2 bg-white/80 dark:bg-neutral-900 border-t border-neutral-200/70 dark:border-neutral-800 flex flex-wrap gap-1.5 shrink-0">
+                <button
+                  onClick={() => handleSendMessage("Ajoute un exemple concret avec des montants en FCFA dans ce chapitre")}
+                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
+                >
+                  + Exemple FCFA
+                </button>
+                <button
+                  onClick={() => handleSendMessage("Ajoute une checklist actionnable en fin de ce chapitre")}
+                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
+                >
+                  + Checklist
+                </button>
+                <button
+                  onClick={() => handleSendMessage("Rends l'introduction de ce chapitre plus accrocheuse")}
+                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
+                >
+                  Améliorer l&apos;accroche
+                </button>
+                <button
+                  onClick={() => handleSendMessage(`Génère une illustration éditoriale pour illustrer : ${currentChapter?.title || bookTitle}`)}
+                  className="px-2.5 py-1 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800 hover:bg-orange-100 rounded-full text-[11px] font-bold text-[#C84B31] transition-all cursor-pointer"
+                >
+                  ✨ Illustrer
+                </button>
+              </div>
+
+              {/* Chat Input Bar */}
+              <div className="p-3 bg-white dark:bg-neutral-900 border-t border-neutral-200/80 dark:border-neutral-800 shrink-0">
+                {attachedSelection && (
+                  <div className="mb-2 flex items-start gap-2 bg-orange-50 border border-orange-200 rounded-xl px-3 py-2">
+                    <span className="material-symbols-outlined text-secondary text-base mt-0.5">content_cut</span>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-[11px] font-bold text-secondary">Passage sélectionné</p>
+                      <p className="text-[11px] text-neutral-600 dark:text-neutral-400 line-clamp-2 italic">
+                        « {attachedSelection.text.slice(0, 140)}{attachedSelection.text.length > 140 ? "…" : ""} »
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedSelection(null)}
+                      className="text-neutral-400 hover:text-neutral-700 dark:text-neutral-300 text-xs"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+                {(chatAttachments.length > 0 || isAnalyzingChatFile) && (
+                  <div className="mb-2 flex flex-wrap gap-1.5">
+                    {chatAttachments.map((att, idx) => (
+                      <span key={idx} className="inline-flex items-center gap-1.5 bg-blue-50 border border-blue-200 rounded-full pl-2.5 pr-1.5 py-1 text-[11px] font-bold text-blue-800 max-w-[200px]">
+                        <span className="material-symbols-outlined text-sm">description</span>
+                        <span className="truncate">{att.name}</span>
+                        <button
+                          onClick={() => setChatAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                          className="p-0.5 rounded-full hover:bg-white dark:bg-neutral-900 text-blue-500 hover:text-red-500 transition-colors shrink-0"
+                          title="Retirer ce document"
+                        >
+                          <span className="material-symbols-outlined text-sm">close</span>
+                        </button>
+                      </span>
+                    ))}
+                    {isAnalyzingChatFile && (
+                      <span className="inline-flex items-center gap-1.5 bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-full px-2.5 py-1 text-[11px] font-bold text-neutral-600 dark:text-neutral-400">
+                        <span className="material-symbols-outlined text-sm animate-spin">progress_activity</span>
+                        Analyse du document…
+                      </span>
+                    )}
+                  </div>
+                )}
+                {chatAnalyzeError && (
+                  <p className="mb-2 text-[11px] text-red-600 font-medium">{chatAnalyzeError}</p>
+                )}
+
+                <input
+                  ref={chatFileInputRef}
+                  type="file"
+                  accept=".pdf,.docx,.epub,.txt,.md,.markdown"
+                  className="hidden"
+                  onChange={(e) => { handleChatFile(e.target.files?.[0] || null); e.target.value = ""; }}
+                />
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }}
+                  className={`relative flex items-center bg-[#FAF9F7] dark:bg-neutral-800/50 border rounded-2xl px-2 py-2 focus-within:ring-2 focus-within:ring-secondary/20 focus-within:border-secondary transition-all ${attachedSelection ? "border-secondary/60" : "border-neutral-200 dark:border-neutral-700"}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => chatFileInputRef.current?.click()}
+                    disabled={isAnalyzingChatFile}
+                    title="Joindre un document de référence à analyser (20 pièces)"
+                    className="w-8 h-8 rounded-xl flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:hover:bg-neutral-900 transition-colors shrink-0 disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-xl">add</span>
+                  </button>
+
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder={
+                      isListening
+                        ? "Écoute en cours, dictez votre message…"
+                        : attachedSelection
+                        ? "Ex: rends ce passage plus percutant..."
+                        : "Demandez à Iris d'éditer, renommer ou illustrer en direct…"
+                    }
+                    className="flex-1 min-w-0 bg-transparent border-none outline-none text-xs font-medium text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 py-1 px-1"
+                  />
+
+                  {micSupported && (
+                    <button
+                      type="button"
+                      onClick={toggleMic}
+                      title={isListening ? "Arrêter la dictée" : "Dicter à la voix"}
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-all ${
+                        isListening
+                          ? "bg-red-500 text-white animate-pulse"
+                          : "text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:hover:bg-neutral-900"
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-lg">{isListening ? "stop" : "mic"}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="bg-[#C84B31] text-white p-2 rounded-xl flex items-center justify-center hover:opacity-90 active:scale-95 transition-all ml-1 shadow-2xs shrink-0 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-base">send</span>
+                  </button>
+                </form>
+
+                {isListening && (
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 italic px-2 pt-1.5" aria-live="polite">
+                    {micInterim ? `« ${micInterim} »` : "Parlez, j'écoute…"}
+                  </p>
+                )}
+                {micError && (
+                  <p className="text-[11px] font-semibold text-red-600 bg-red-50 border border-red-100 rounded-lg px-2.5 py-1.5 mt-1.5">
+                    {micError}
+                  </p>
+                )}
+              </div>
+            </aside>
+          )}
         </div>
       </div>
 

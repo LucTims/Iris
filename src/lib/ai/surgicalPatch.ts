@@ -60,11 +60,11 @@ function findQuoteRangeInHtml(
     return { start: exactIdx, end: exactIdx + cleanQuote.length, matched: cleanQuote };
   }
 
-  // 2) Correspondance tolérante aux balises inline et aux espaces
+  // 2) Correspondance tolérante aux balises inline, ponctuation (: – -) et espaces
   const tokens = cleanQuote.split(" ").filter(Boolean);
   if (tokens.length === 0) return null;
   const pattern = tokens
-    .map((t) => escapeRegExp(t))
+    .map((t) => (/^[:\-–—]$/.test(t) ? "[:\\-–—]" : escapeRegExp(t)))
     .join("(?:\\s|&nbsp;|<\\/?(?:strong|em|b|i|u|span|mark|a)[^>]*>)+");
 
   try {
@@ -183,19 +183,23 @@ export function applySurgicalPatch(
     };
   }
 
-  // Si le remplacement est un bloc (<p>…</p>) et que la citation couvre l'intérieur
-  // complet d'un <p>…</p>, on remplace tout le <p>…</p> pour éviter un <p><p> imbriqué.
+  // Si le remplacement est un bloc (<p>…</p> ou <h1-6>…</h1-6>) et que la citation
+  // couvre l'intérieur complet de ce bloc, on remplace toute la balise pour éviter
+  // un <p><p> ou <h1><h1> imbriqué.
   let start = range.start;
   let end = range.end;
   const isBlockReplacement = /^<(?:p|h[1-6]|div|ul|ol|blockquote|table|figure)\b/i.test(cleanedNew);
   if (isBlockReplacement) {
-    const beforeSlice = original.slice(Math.max(0, start - 40), start);
-    const openP = beforeSlice.match(/<p[^>]*>\s*$/i);
-    const afterSlice = original.slice(end, end + 12);
-    const closeP = afterSlice.match(/^\s*<\/p>/i);
-    if (openP && closeP) {
-      start -= openP[0].length;
-      end += closeP[0].length;
+    const beforeSlice = original.slice(Math.max(0, start - 60), start);
+    const openTag = beforeSlice.match(/<(p|h[1-6])[^>]*>\s*$/i);
+    if (openTag) {
+      const tag = openTag[1];
+      const afterSlice = original.slice(end, end + 20);
+      const closeTag = afterSlice.match(new RegExp(`^\\s*<\\/${tag}>`, "i"));
+      if (closeTag) {
+        start -= openTag[0].length;
+        end += closeTag[0].length;
+      }
     }
   }
 

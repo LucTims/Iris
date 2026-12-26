@@ -263,6 +263,32 @@ const RichManuscriptEditor = forwardRef<RichManuscriptEditorHandle, RichManuscri
       if (!text.trim()) return null;
       return { text, from, to };
     },
+    scrollToText: (snippet: string) => {
+      if (!editor) return false;
+      const clean = (snippet || "")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      if (!clean) return false;
+      const probe = clean.slice(0, 60);
+      const shortProbe = clean.split(" ").slice(0, 5).join(" ");
+      const root = editor.view.dom;
+      const candidates = Array.from(root.querySelectorAll("h1, h2, h3, p, li, blockquote, div.callout"));
+      const match =
+        candidates.find((el) => (el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase().includes(probe)) ||
+        (shortProbe.length >= 4
+          ? candidates.find((el) => (el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase().includes(shortProbe))
+          : undefined);
+      if (!match) return false;
+      match.scrollIntoView({ behavior: "smooth", block: "center" });
+      match.classList.remove("iris-live-edit-flash");
+      void (match as HTMLElement).offsetWidth;
+      match.classList.add("iris-live-edit-flash");
+      setTimeout(() => match.classList.remove("iris-live-edit-flash"), 3200);
+      return true;
+    },
     focus: () => {
       if (editor) {
         editor.commands.focus();
@@ -1421,6 +1447,15 @@ const RichManuscriptEditor = forwardRef<RichManuscriptEditorHandle, RichManuscri
             .tiptap th {
               background-color: #f8fafc;
               font-weight: bold;
+            }
+
+            @keyframes irisLiveEditFlash {
+              0% { background-color: rgba(16, 185, 129, 0.32); box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.18); border-radius: 6px; }
+              70% { background-color: rgba(16, 185, 129, 0.14); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.08); border-radius: 6px; }
+              100% { background-color: transparent; box-shadow: none; }
+            }
+            .iris-live-edit-flash {
+              animation: irisLiveEditFlash 3s ease-out forwards;
             }
           ` }} />
         </div>

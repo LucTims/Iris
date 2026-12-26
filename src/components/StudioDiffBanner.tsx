@@ -13,6 +13,8 @@ export interface PendingStudioDiff {
   afterHtml: string;
   previousContent: string;
   proposedContent: string;
+  /** true = déjà appliqué en live dans l'éditeur (boutons Garder / Annuler) ; false = en attente (Accepter / Refuser). */
+  appliedLive?: boolean;
 }
 
 interface StudioDiffBannerProps {
@@ -83,7 +85,7 @@ export default function StudioDiffBanner({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 text-red-700 dark:text-red-300 text-xs font-bold transition-all cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
-            <span>Refuser</span>
+            <span>{diff.appliedLive ? "Annuler" : "Refuser"}</span>
           </button>
 
           <button
@@ -92,7 +94,7 @@ export default function StudioDiffBanner({
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
-            <span>Accepter</span>
+            <span>{diff.appliedLive ? "Garder" : "Accepter"}</span>
           </button>
         </div>
       </div>

@@ -17,6 +17,8 @@ export interface RichManuscriptEditorHandle {
   replaceRange: (from: number, to: number, content: string) => void;
   /** Current selection text and range, or null if nothing is selected. */
   getSelection: () => EditorSelection | null;
+  /** Scroll smoothly to a text snippet in the live editor and flash a highlight pulse. */
+  scrollToText: (snippet: string) => boolean;
   focus: () => void;
 }
 

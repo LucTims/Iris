@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { applySurgicalPatch } from "@/lib/ai/surgicalPatch";
+import { detectIntent } from "@/lib/ai/intent-detector";
 
 describe("applySurgicalPatch", () => {
   const sampleChapter = `<h1>Chapitre 1 : Vendre sur WhatsApp</h1>
@@ -54,5 +55,32 @@ describe("applySurgicalPatch", () => {
 
     expect(res.applied).toBe(true);
     expect(res.updatedHtml.endsWith("<h2>Exercice pratique</h2><p>Créez votre catalogue aujourd'hui.</p>")).toBe(true);
+  });
+
+  it("remplace un titre H1 sans imbriquer de balise <h1><h1>", () => {
+    const res = applySurgicalPatch(sampleChapter, {
+      operation: "replace_passage",
+      targetQuote: "Chapitre 1 : Vendre sur WhatsApp",
+      newHtml: "<h1>Chapitre 1 : Lèves-toi et fonce</h1>",
+    });
+
+    expect(res.applied).toBe(true);
+    expect(res.updatedHtml).toContain("<h1>Chapitre 1 : Lèves-toi et fonce</h1>");
+    expect(res.updatedHtml).not.toContain("<h1><h1>");
+  });
+});
+
+describe("detectIntent (édition live titres & relances)", () => {
+  it("détecte un renommage de titre de chapitre", () => {
+    expect(detectIntent("Change le titre du chapitre 1 en Lèves-toi et fonce")).toBe("MODIFY_CHAPTER");
+    expect(detectIntent("Renomme le titre du chapitre 2")).toBe("MODIFY_CHAPTER");
+  });
+
+  it("détecte une relance quand l'utilisateur signale que la modif n'a pas été faite", () => {
+    const history = [
+      { sender: "user", text: "Change le titre du chapitre 1 en Lèves-toi et fonce" },
+      { sender: "ai", text: "Je peux le faire." },
+    ];
+    expect(detectIntent("non tu n'as pas modifié", history)).toBe("MODIFY_CHAPTER");
   });
 });
