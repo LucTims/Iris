@@ -2,10 +2,14 @@
 // publie le MP4 en GitHub Release publique, puis rappelle boombooks-hub (/webhook/ludo-video) pour aperçu vidéo Telegram.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chromium } from 'playwright';
 import { synthesizeAudioBed } from './audio-synth.mjs';
+
+const npmGlobalRoot = execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+const requireGlobal = createRequire(path.join(npmGlobalRoot, 'package.json'));
+const { chromium } = requireGlobal('playwright');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.resolve(process.argv[2] || path.join(__dirname, 'work'));
@@ -33,21 +37,40 @@ async function callbackHub(payload) {
 async function generateVoiceElevenLabs(text, outMp3) {
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) throw new Error('ELEVENLABS_API_KEY manquant dans les secrets GitHub');
-  console.log(`[voix] ElevenLabs ${MODEL_ID} (${text.length} car.)...`);
-  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID}/with-timestamps?output_format=mp3_44100_128`, {
-    method: 'POST',
-    headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text,
-      model_id: MODEL_ID,
-      language_code: 'fr',
-      voice_settings: { stability: 0.48, similarity_boost: 0.78, style: 0.35, use_speaker_boost: true, speed: 1.06 },
-    }),
-  });
-  if (!res.ok) throw new Error(`ElevenLabs HTTP ${res.status}: ${(await res.text()).slice(0, 260)}`);
-  const data = await res.json();
-  fs.writeFileSync(outMp3, Buffer.from(data.audio_base64, 'base64'));
-  return data.normalized_alignment || data.alignment;
+  const candidates = [
+    { voice: VOICE_ID, model: MODEL_ID },
+    { voice: VOICE_ID, model: 'eleven_multilingual_v2' },
+    { voice: 'Vza9yt3uSx3RXnRx6YfI', model: MODEL_ID },
+  ];
+  let lastErr = '';
+  for (const { voice, model } of candidates) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      console.log(`[voix] ElevenLabs ${model} / ${voice} (${text.length} car., essai ${attempt})...`);
+      const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}/with-timestamps?output_format=mp3_44100_128`, {
+        method: 'POST',
+        headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          model_id: model,
+          language_code: 'fr',
+          voice_settings: { stability: 0.48, similarity_boost: 0.78, style: 0.35, use_speaker_boost: true, speed: 1.06 },
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        fs.writeFileSync(outMp3, Buffer.from(data.audio_base64, 'base64'));
+        return data.normalized_alignment || data.alignment;
+      }
+      lastErr = `ElevenLabs HTTP ${res.status} (${model}/${voice}): ${(await res.text()).slice(0, 260)}`;
+      console.warn('[voix]', lastErr);
+      if (res.status === 429 || res.status >= 500) {
+        await new Promise((r) => setTimeout(r, 4000));
+        continue;
+      }
+      break;
+    }
+  }
+  throw new Error(lastErr || 'Échec synthèse vocale ElevenLabs');
 }
 
 function buildTimedSpec(contenu, alignment) {
@@ -104,7 +127,7 @@ function buildTimedSpec(contenu, alignment) {
 async function renderMp4(spec, outMp4, { voicePath = null, bedPath }) {
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   try {
-    const page = await browser.newPage({ viewport: { width: 540, height: 960 }, deviceScaleFactor: 2 });
+    const page = await browser.newPage({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1 });
     await page.goto(pathToFileURL(path.join(__dirname, 'engine-ludo.html')).href, { waitUntil: 'networkidle' });
     await page.evaluate((s) => window.loadVideo(s), spec);
     await page.evaluate(() => document.fonts.ready);
