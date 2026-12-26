@@ -107,17 +107,12 @@ export default function TemplatesPage() {
     }
   };
 
-  const handleCustomize = (tpl: BestsellerTemplate) => {
-    router.push(`/projects/new?template=${tpl.slug}`);
-  };
-
   return (
     <AppLayout>
       <main className="p-4 sm:p-6 md:p-10 max-w-6xl mx-auto w-full">
         <BestsellerTemplatesGallery
           launchingSlug={launchingSlug}
           onQuickLaunch={handleQuickLaunch}
-          onCustomize={handleCustomize}
           onSwitchToChat={() => router.push("/projects/new?mode=chat")}
         />
       </main>
