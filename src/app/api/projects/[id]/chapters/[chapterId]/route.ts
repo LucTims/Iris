@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { countHtmlWords, syncProjectWordCount } from "@/lib/book/syncWordCount";
 
 // PUT /api/projects/[id]/chapters/[chapterId] - Autosave chapter
 export async function PUT(
@@ -17,7 +18,7 @@ export async function PUT(
 
     const { title, content, status } = await req.json();
 
-    const wordCount = content ? content.trim().split(/\s+/).filter(Boolean).length : 0;
+    const wordCount = countHtmlWords(content);
 
     const { data: chapter, error } = await supabase
       .from("chapters")
@@ -34,11 +35,8 @@ export async function PUT(
 
     if (error) throw error;
 
-    // Update project updated_at
-    await supabase
-      .from("projects")
-      .update({ updated_at: new Date().toISOString() })
-      .eq("id", id);
+    // Resynchronise projects.word_count et updated_at
+    await syncProjectWordCount(supabase, id);
 
     return NextResponse.json({ chapter });
   } catch (error: any) {
@@ -70,10 +68,7 @@ export async function DELETE(
 
     if (error) throw error;
 
-    await supabase
-      .from("projects")
-      .update({ updated_at: new Date().toISOString() })
-      .eq("id", id);
+    await syncProjectWordCount(supabase, id);
 
     return NextResponse.json({ success: true });
   } catch (error: any) {

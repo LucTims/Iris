@@ -17,6 +17,7 @@ import { assignChapterLabels } from "@/lib/book/chapter-heading";
 import type { BookBible } from "@/lib/book/book-bible";
 import { demoteUnsourcedKeyFigures } from "@/lib/ai/factuality";
 import { auditChapter, buildRepairPrompt, wordCount as countWords } from "@/lib/book/chapter-audit";
+import { syncProjectWordCount } from "@/lib/book/syncWordCount";
 import { advanceBookJob, checkBookJobLease, stopBookJob, type BookJobStatus } from "@/lib/ai/book-job-lease";
 
 /**
@@ -456,6 +457,9 @@ export async function processNextChapter(
         console.warn(`[book-job] Chapitre ${chapter.chapterId} introuvable (job ${job.id}) : job remplacé, rien n'est facturé.`);
         return stop("canceled", "superseded");
       }
+
+      // Synchronise projects.word_count dès qu'un chapitre est enregistré.
+      await syncProjectWordCount(db, job.project_id);
 
       const deducted = await deductChapterCost(
         job.user_id,

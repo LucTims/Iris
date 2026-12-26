@@ -7,6 +7,12 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import { useUser } from "@/hooks/useUser";
 import { IrisMark } from "@/components/IrisLogo";
+import {
+  COVER_TEMPLATES,
+  getCoverTemplate,
+  renderCoverToCanvas,
+  type CoverTemplateId,
+} from "@/lib/cover/coverCompositor";
 
 const ExportBookModal = dynamic(() => import("@/components/ExportBookModal"), { ssr: false });
 
@@ -26,13 +32,16 @@ export default function CoverStudioEditorPage() {
   const [title, setTitle] = useState("Chargement...");
   const [subtitle, setSubtitle] = useState("");
   const [author, setAuthor] = useState(displayName || "Auteur");
-  const [selectedTheme, setSelectedTheme] = useState("Corporate Prestige");
+  const [badgeText, setBadgeText] = useState("GUIDE PRATIQUE");
+  const [templateId, setTemplateId] = useState<CoverTemplateId>("bestseller-business");
+  const [showTypography, setShowTypography] = useState(true);
   const [accentColor, setAccentColor] = useState("#F95738");
   const [bgColor, setBgColor] = useState("#0D0D0E");
-  
+  const [isApplying, setIsApplying] = useState(false);
+
   // New States for the Refactor
   const [coverMode, setCoverMode] = useState<"ai" | "upload" | "styles">("ai");
-  // Moteur d'image : "free" (Pollinations, gratuit) ou "premium" (Imagen, en pièces).
+  // Moteur d'image : "free" (Pollinations/HF, 20 pièces) ou "premium" (Gemini/OpenAI, 200 pièces).
   const [coverEngine, setCoverEngine] = useState<"free" | "premium">("free");
   const [coverImage, setCoverImage] = useState<string | null>(null);
   const [previewAngle, setPreviewAngle] = useState<"face" | "iso-left" | "iso-right">("face");
@@ -51,7 +60,7 @@ export default function CoverStudioEditorPage() {
   // Dès que la couverture (image ou style) change, elle n'est plus « appliquée ».
   useEffect(() => {
     setCoverApplied(false);
-  }, [coverImage, bgColor, accentColor, title, subtitle, author, selectedTheme]);
+  }, [coverImage, bgColor, accentColor, title, subtitle, author, badgeText, templateId, showTypography]);
 
 
   useEffect(() => {
@@ -65,6 +74,19 @@ export default function CoverStudioEditorPage() {
           if (p) {
             setTitle(p.title || "Titre du livre");
             setSubtitle(p.subtitle || "");
+            if (p.author) setAuthor(p.author);
+            if (p.category) {
+              const cat = String(p.category).toLowerCase();
+              if (cat.includes("roman") || cat.includes("fiction")) {
+                setTemplateId("roman-litteraire");
+                setBadgeText("ROMAN");
+              } else if (cat.includes("guide")) {
+                setTemplateId("guide-moderne");
+                setBadgeText("GUIDE PRATIQUE");
+              } else {
+                setBadgeText(String(p.category).toUpperCase().slice(0, 24));
+              }
+            }
             // Ré-hydrate la couverture déjà appliquée pour qu'elle persiste
             // d'une visite à l'autre (avant, le studio l'oubliait au rechargement).
             if (p.cover_url) {
@@ -82,13 +104,15 @@ export default function CoverStudioEditorPage() {
     }
   }, [projectId]);
 
-  const stylePresets = [
-    { name: "Corporate Prestige", bg: "#0D0D0E", accent: "#F95738", font: "Outfit" },
-    { name: "Héritage Africain", bg: "#1C140F", accent: "#D97706", font: "Outfit" },
-    { name: "Roman & Émotion", bg: "#0F172A", accent: "#38BDF8", font: "DM Sans" },
-    { name: "Créatif & Vibrant", bg: "#F8FAFC", accent: "#F95738", font: "Outfit" },
-    { name: "Minimaliste Sombre", bg: "#111827", accent: "#10B981", font: "Outfit" }
-  ];
+  const activeTemplate = getCoverTemplate(templateId);
+
+  const selectTemplate = (id: CoverTemplateId) => {
+    const tpl = getCoverTemplate(id);
+    setTemplateId(id);
+    setBgColor(tpl.bg);
+    setAccentColor(tpl.accent);
+    if (!badgeText.trim()) setBadgeText(tpl.defaultBadge);
+  };
 
   // Appelle la vraie route de génération d'image. `auto` = laisse le serveur
   // construire le prompt depuis les métadonnées du livre (sinon on envoie la
@@ -146,101 +170,71 @@ export default function CoverStudioEditorPage() {
   const handleGenerateAI = () => runCoverGeneration({ auto: false });
   const handleAutoGenerate = () => runCoverGeneration({ auto: true });
 
-  const generateCanvas = () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1600;
-    canvas.height = 2400;
-    const ctx = canvas.getContext("2d");
-
-    if (ctx) {
-      // Fill background
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      
-      // We don't render the image into the canvas here for simplicity unless it's a real implementation, 
-      // but if coverImage is set, we would ideally drawImage. 
-      // For the scope of this refactoring, we'll keep the generated base styling if no image, 
-      // but if there's an image we might just save that.
-      
-      // Accent Circle
-      ctx.beginPath();
-      ctx.arc(800, 1200, 300, 0, 2 * Math.PI);
-      ctx.strokeStyle = accentColor;
-      ctx.lineWidth = 12;
-      ctx.stroke();
-
-      // Top Tag
-      ctx.fillStyle = accentColor;
-      ctx.font = "bold 32px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("ÉDITION BEST-SELLER", 800, 200);
-
-      // Title
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "bold 72px sans-serif";
-      ctx.fillText(title || "Titre du livre", 800, 450);
-
-      // Subtitle
-      ctx.fillStyle = "#CCCCCC";
-      ctx.font = "36px sans-serif";
-      ctx.fillText(subtitle || "Sous-titre", 800, 550);
-
-      // Author
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "bold 44px sans-serif";
-      ctx.fillText(author || displayName || "Nom de l'auteur", 800, 2200);
-    }
-    return canvas;
-  };
+  const renderCompositeCoverCanvas = async () =>
+    renderCoverToCanvas({
+      templateId,
+      title,
+      subtitle,
+      author: author || displayName || "",
+      badge: badgeText,
+      bgColor,
+      accentColor,
+      coverImageUrl: coverImage,
+      showTypography,
+      width: 1600,
+      height: 2400,
+    });
 
   const handleDownloadHD = async () => {
-    if (coverImage) {
-      try {
-        // Si c'est déjà un base64 (upload local)
-        if (coverImage.startsWith("data:")) {
-          const link = document.createElement("a");
-          link.download = `Couverture_${(title || "Livre").replace(/\s+/g, "_")}.png`;
-          link.href = coverImage;
-          link.click();
-        } else {
-          // Si c'est une URL distante, on la fetch pour forcer le téléchargement sans ouvrir de nouvel onglet
-          const response = await fetch(coverImage, { mode: "cors" });
-          if (!response.ok) throw new Error("Impossible de récupérer l'image via fetch (CORS ou réseau).");
-          const blob = await response.blob();
-          const objectUrl = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.download = `Couverture_${(title || "Livre").replace(/\s+/g, "_")}.png`;
-          link.href = objectUrl;
-          link.click();
-          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-        }
-      } catch (err) {
-        console.error("Erreur de téléchargement du blob, ouverture dans un nouvel onglet :", err);
-        // Fallback de sécurité si les règles CORS du CDN bloquent le fetch()
-        window.open(coverImage, "_blank");
-      }
-    } else {
-      // Fallback sur le dessin de base (si aucune image IA/uploadée)
-      const canvas = generateCanvas();
+    try {
+      const canvas = await renderCompositeCoverCanvas();
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("Rendu PNG impossible");
+      const objectUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.download = `Couverture_${(title || "Livre").replace(/\s+/g, "_")}.png`;
-      link.href = canvas.toDataURL("image/png");
+      link.href = objectUrl;
       link.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    } catch (err) {
+      console.error("Erreur téléchargement HD:", err);
+      if (coverImage) window.open(coverImage, "_blank");
     }
   };
 
-  // Applique la couverture au livre (enregistre cover_url en base). Retourne l'URL
-  // appliquée (ou null en cas d'échec). En mode « silent » (flux de téléchargement),
-  // on n'affiche pas l'alerte de succès et on ne redirige pas.
+  // Applique la couverture composite HD au livre : rend le canvas (illustration IA +
+  // typographie + gabarit), l'envoie vers Supabase Storage (bucket `covers`) pour ne
+  // jamais stocker de gros base64 en base, puis enregistre l'URL publique dans `projects.cover_url`.
   const handleApplyToBook = async (opts?: { silent?: boolean }): Promise<string | null> => {
     if (!projectId) {
       alert("Erreur: Aucun projet sélectionné. Veuillez ouvrir ce studio depuis un projet spécifique.");
       return null;
     }
 
+    setIsApplying(true);
     try {
-      // Image IA/uploadée si présente, sinon on rend la couverture stylisée en JPEG.
-      const coverUrl = coverImage || generateCanvas().toDataURL("image/jpeg", 0.8);
+      let coverUrl = coverImage || "";
+
+      // Si on affiche les textes sur la couverture ou si aucune image distante n'existe,
+      // on compose la couverture HD finale et on l'envoie sur Supabase Storage (`covers`).
+      if (showTypography || !coverUrl || coverUrl.startsWith("data:")) {
+        const canvas = await renderCompositeCoverCanvas();
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/jpeg", 0.92)
+        );
+        if (blob) {
+          const form = new FormData();
+          form.append("file", blob, `cover-${projectId}.jpg`);
+          form.append("bucket", "covers");
+          const uploadRes = await fetch("/api/upload-image", { method: "POST", body: form });
+          const uploadData = await uploadRes.json().catch(() => null);
+          if (uploadRes.ok && uploadData?.url) {
+            coverUrl = uploadData.url;
+          } else if (!coverUrl) {
+            throw new Error(uploadData?.error || "Échec de l'envoi de la couverture.");
+          }
+        }
+      }
 
       const res = await fetch(`/api/projects/${projectId}`, {
         method: "PATCH",
@@ -264,8 +258,10 @@ export default function CoverStudioEditorPage() {
       }
     } catch (err) {
       console.error(err);
-      alert("Erreur de connexion.");
+      alert(err instanceof Error ? err.message : "Erreur de connexion.");
       return null;
+    } finally {
+      setIsApplying(false);
     }
   };
 
@@ -378,14 +374,19 @@ export default function CoverStudioEditorPage() {
               Aperçu Haute Définition HD
             </span>
 
-            {/* The Book 3D Mockup Container */}
+            {/* The Book 3D Mockup Container — Aperçu WYSIWYG identique au rendu HD */}
             <div
-              className="w-full max-w-sm aspect-[2/3] rounded-2xl p-8 sm:p-10 flex flex-col justify-between shadow-2xl relative overflow-hidden transition-transform duration-700 ease-out border border-white/20 bg-cover bg-center"
-              style={{ 
+              className="w-full max-w-sm aspect-[2/3] rounded-2xl flex flex-col justify-between shadow-2xl relative overflow-hidden transition-transform duration-700 ease-out border border-white/20 bg-cover bg-center"
+              style={{
                 backgroundColor: bgColor,
-                backgroundImage: coverImage ? `url(${coverImage})` : 'none',
+                backgroundImage:
+                  templateId === "minimaliste-editorial" && showTypography
+                    ? "none"
+                    : coverImage
+                    ? `url(${coverImage})`
+                    : `radial-gradient(circle at 80% 18%, ${accentColor}, ${bgColor} 50%, #050506 100%)`,
                 transform: getTransformStyle(),
-                transformStyle: "preserve-3d"
+                transformStyle: "preserve-3d",
               }}
             >
               {/* Overlay animé pendant la génération de l'image */}
@@ -394,69 +395,183 @@ export default function CoverStudioEditorPage() {
                   <div className="w-14 h-14 rounded-full border-2 border-white/20 border-t-secondary animate-spin"></div>
                   <div className="text-center px-6">
                     <p className="text-white font-heading font-bold text-sm">Création de votre couverture…</p>
-                    <p className="text-neutral-300 text-[11px] mt-1">L'illustration apparaîtra ici dans quelques instants.</p>
+                    <p className="text-neutral-300 text-[11px] mt-1">L&apos;illustration apparaîtra ici dans quelques instants.</p>
                   </div>
                 </div>
               )}
-              {!coverImage && (
-                <>
-                  {/* Subtle background overlay effect when no image */}
-                  <div
-                    className="absolute -top-20 -right-20 w-64 h-64 rounded-full blur-3xl opacity-30 pointer-events-none"
-                    style={{ backgroundColor: accentColor }}
-                  ></div>
-                  <div
-                    className="absolute -bottom-20 -left-20 w-64 h-64 rounded-full blur-3xl opacity-20 pointer-events-none"
-                    style={{ backgroundColor: accentColor }}
-                  ></div>
-                  
-                  {/* Book Header Label */}
-                  <div className="relative z-10 space-y-2 translate-z-10">
-                    <span
-                      className="text-[10px] font-mono font-extrabold uppercase tracking-widest block"
-                      style={{ color: accentColor }}
-                    >
-                      EDITION BEST-SELLER
-                    </span>
-                    <h3 className="font-heading font-extrabold text-2xl sm:text-3xl text-white leading-tight tracking-tight drop-shadow-md">
+
+              {/* Typographie & Gabarit Éditorial (toujours visible par-dessus l'image si showTypography = true) */}
+              {showTypography && templateId === "minimaliste-editorial" && (
+                <div className="flex flex-col h-full p-6 justify-between" style={{ backgroundColor: bgColor }}>
+                  <div className="space-y-1.5 text-left">
+                    {badgeText && (
+                      <span className="text-[10px] font-mono font-extrabold uppercase tracking-widest block" style={{ color: accentColor }}>
+                        {badgeText}
+                      </span>
+                    )}
+                    <h3 className="font-heading font-extrabold text-xl sm:text-2xl leading-tight tracking-tight" style={{ color: activeTemplate.textColor }}>
                       {title || "Titre du livre"}
                     </h3>
-                    <p className="text-xs sm:text-sm text-neutral-300 font-medium leading-snug drop-shadow-md">
-                      {subtitle || "Sous-titre explicatif"}
-                    </p>
+                    {subtitle && (
+                      <p className="text-xs leading-snug line-clamp-2" style={{ color: activeTemplate.subtextColor }}>
+                        {subtitle}
+                      </p>
+                    )}
                   </div>
+                  <div
+                    className="w-full flex-1 my-3 rounded-xl overflow-hidden bg-cover bg-center border border-black/10"
+                    style={{
+                      backgroundImage: coverImage
+                        ? `url(${coverImage})`
+                        : `linear-gradient(135deg, #1C1917, ${accentColor})`,
+                    }}
+                  />
+                  <div className="text-left">
+                    <span className="text-[11px] font-heading font-bold uppercase tracking-wider" style={{ color: activeTemplate.textColor }}>
+                      {author || displayName || "Nom de l'auteur"}
+                    </span>
+                  </div>
+                </div>
+              )}
 
-                  {/* Graphic Element Representation */}
-                  <div className="relative z-10 my-auto py-8 flex items-center justify-center translate-z-10">
-                    <div
-                      className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-white/20 flex items-center justify-center shadow-inner"
-                      style={{ borderColor: accentColor }}
-                    >
-                      <span className="material-symbols-outlined text-5xl" style={{ color: accentColor }}>
-                        auto_awesome
+              {showTypography && templateId === "guide-moderne" && (
+                <div className="relative z-10 flex flex-col justify-end h-full p-5 bg-gradient-to-t from-black/95 via-black/40 to-transparent">
+                  <div className="rounded-2xl p-5 bg-neutral-950/80 backdrop-blur-md border border-white/15 space-y-2.5 text-left">
+                    {badgeText && (
+                      <span className="inline-block text-[9px] font-mono font-extrabold uppercase tracking-widest px-2.5 py-1 rounded-full text-white" style={{ backgroundColor: accentColor }}>
+                        {badgeText}
+                      </span>
+                    )}
+                    <h3 className="font-heading font-extrabold text-xl sm:text-2xl text-white leading-tight tracking-tight">
+                      {title || "Titre du livre"}
+                    </h3>
+                    {subtitle && (
+                      <p className="text-xs text-neutral-300 font-medium leading-snug line-clamp-2">
+                        {subtitle}
+                      </p>
+                    )}
+                    <div className="pt-2 border-t border-white/15">
+                      <span className="font-heading font-bold text-xs text-white/95">
+                        {author || displayName || "Nom de l'auteur"}
                       </span>
                     </div>
                   </div>
-
-                  {/* Author Footer */}
-                  <div className="relative z-10 border-t border-white/20 pt-4 flex items-center justify-between mt-auto translate-z-10">
-                    <div>
-                      <span className="text-[9px] text-neutral-400 font-mono block uppercase tracking-wider drop-shadow-sm">Auteur</span>
-                      <span className="font-heading font-bold text-sm text-white drop-shadow-sm">{author || "Nom de l'auteur"}</span>
-                    </div>
-                    <span className="text-[10px] font-mono text-neutral-400 font-bold drop-shadow-sm">IRIS BOOKS</span>
-                  </div>
-                </>
+                </div>
               )}
+
+              {showTypography && templateId === "bandeau-impact" && (
+                <div className="relative z-10 flex flex-col justify-end h-full">
+                  <div
+                    className="w-full bg-neutral-950/90 px-6 py-5 text-center space-y-2 border-t-4 border-b-2 mb-12"
+                    style={{ borderColor: accentColor }}
+                  >
+                    {badgeText && (
+                      <span className="text-[10px] font-mono font-extrabold uppercase tracking-widest block" style={{ color: accentColor }}>
+                        {badgeText}
+                      </span>
+                    )}
+                    <h3 className="font-heading font-black text-xl sm:text-2xl text-white uppercase leading-tight tracking-tight">
+                      {title || "Titre du livre"}
+                    </h3>
+                    {subtitle && (
+                      <p className="text-xs text-neutral-200 font-medium leading-snug line-clamp-2">
+                        {subtitle}
+                      </p>
+                    )}
+                  </div>
+                  <div className="absolute bottom-0 inset-x-0 py-3 px-6 bg-gradient-to-t from-black/90 to-transparent text-center">
+                    <span className="font-heading font-bold text-xs text-white uppercase tracking-widest">
+                      {author || displayName || "Nom de l'auteur"}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {showTypography &&
+                (templateId === "bestseller-business" ||
+                  templateId === "roman-litteraire" ||
+                  templateId === "heritage-africain") && (
+                  <>
+                    <div className="absolute inset-0 bg-gradient-to-b from-black/85 via-black/15 to-black/90 pointer-events-none" />
+                    {templateId === "heritage-africain" && (
+                      <div
+                        className="absolute inset-3 border-2 pointer-events-none rounded-xl"
+                        style={{ borderColor: accentColor }}
+                      />
+                    )}
+                    <div
+                      className={`relative z-10 flex flex-col justify-between h-full p-7 sm:p-8 ${
+                        templateId === "bestseller-business" ? "text-left" : "text-center items-center"
+                      }`}
+                    >
+                      <div className="space-y-2.5 w-full">
+                        {badgeText && (
+                          <div className={`space-y-1.5 ${templateId === "bestseller-business" ? "" : "flex flex-col items-center"}`}>
+                            <span className="text-[10px] font-mono font-extrabold uppercase tracking-widest block" style={{ color: accentColor }}>
+                              {badgeText}
+                            </span>
+                            <div className="h-1 w-10 rounded-full" style={{ backgroundColor: accentColor }} />
+                          </div>
+                        )}
+                        <h3
+                          className={`font-heading text-2xl sm:text-[26px] leading-tight tracking-tight drop-shadow-lg ${
+                            templateId === "bestseller-business"
+                              ? "font-black uppercase"
+                              : "font-bold font-serif"
+                          }`}
+                          style={{ color: activeTemplate.textColor }}
+                        >
+                          {title || "Titre du livre"}
+                        </h3>
+                        {subtitle && (
+                          <p className="text-xs sm:text-sm font-medium leading-snug drop-shadow-md line-clamp-3" style={{ color: activeTemplate.subtextColor }}>
+                            {subtitle}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className={`w-full pt-3 space-y-1.5 ${templateId === "bestseller-business" ? "" : "flex flex-col items-center"}`}>
+                        <div className="h-0.5 w-8 rounded-full" style={{ backgroundColor: accentColor }} />
+                        <span className="font-heading font-bold text-xs sm:text-sm uppercase tracking-widest drop-shadow-sm block" style={{ color: activeTemplate.textColor }}>
+                          {author || displayName || "Nom de l'auteur"}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                )}
             </div>
 
-            <div className="mt-8 flex items-center gap-3 relative z-20">
+            {/* Barre rapide sous l'aperçu : Gabarit + Toggle texte + Appliquer */}
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5 relative z-20">
+              <button
+                type="button"
+                onClick={() => setShowTypography((v) => !v)}
+                className={`text-xs font-bold px-3.5 py-2.5 rounded-xl border transition-all flex items-center gap-1.5 cursor-pointer ${
+                  showTypography
+                    ? "bg-white/15 border-white/25 text-white hover:bg-white/20"
+                    : "bg-neutral-800 border-neutral-700 text-neutral-400 hover:text-white"
+                }`}
+                title="Afficher ou masquer le titre et l'auteur par-dessus l'illustration"
+              >
+                <span className="material-symbols-outlined text-base">title</span>
+                <span>{showTypography ? "Textes : ON" : "Textes : OFF"}</span>
+              </button>
+
               <button
                 onClick={() => handleApplyToBook()}
-                className="bg-secondary text-white font-bold text-xs px-6 py-3 rounded-xl hover:bg-orange-600 transition-all shadow-md flex items-center gap-2"
+                disabled={isApplying || isGenerating}
+                className="bg-secondary text-white font-bold text-xs px-6 py-2.5 rounded-xl hover:bg-orange-600 transition-all shadow-md flex items-center gap-2 disabled:opacity-60 cursor-pointer"
               >
-                <span className="material-symbols-outlined text-base">check_circle</span>
-                <span>{returnTo ? "Appliquer et revenir à l'éditeur" : "Appliquer au Livre"}</span>
+                <span className={`material-symbols-outlined text-base ${isApplying ? "animate-spin" : ""}`}>
+                  {isApplying ? "progress_activity" : "check_circle"}
+                </span>
+                <span>
+                  {isApplying
+                    ? "Composition & Envoi HD…"
+                    : returnTo
+                    ? "Appliquer et revenir à l'éditeur"
+                    : "Appliquer au Livre"}
+                </span>
               </button>
             </div>
           </div>
@@ -678,8 +793,22 @@ export default function CoverStudioEditorPage() {
 
                 {/* Typography Form */}
                 <div className="space-y-4 pt-6 border-t border-neutral-100 dark:border-neutral-800">
-                  <h2 className="font-heading font-extrabold text-base text-neutral-900 dark:text-neutral-100">Textes de la Couverture</h2>
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-heading font-extrabold text-base text-neutral-900 dark:text-neutral-100">Textes de la Couverture</h2>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-neutral-600 dark:text-neutral-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showTypography}
+                        onChange={(e) => setShowTypography(e.target.checked)}
+                        className="rounded accent-secondary"
+                      />
+                      <span>Afficher</span>
+                    </label>
+                  </div>
                   <div className="space-y-3">
+                    <div>
+                      <input type="text" placeholder="Badge (ex: GUIDE PRATIQUE, ÉDITION 2026)" value={badgeText} onChange={(e) => setBadgeText(e.target.value)} className="w-full px-3.5 py-2.5 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs font-semibold focus:border-secondary outline-none transition-colors" />
+                    </div>
                     <div>
                       <input type="text" placeholder="Titre principal" value={title} onChange={(e) => setTitle(e.target.value)} className="w-full px-3.5 py-2.5 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs font-semibold focus:border-secondary outline-none transition-colors" />
                     </div>
@@ -692,23 +821,30 @@ export default function CoverStudioEditorPage() {
                   </div>
                 </div>
 
-                {/* Themes */}
+                {/* Gabarits Éditoriaux (gardent l'illustration IA active !) */}
                 <div className="space-y-4 pt-6 border-t border-neutral-100 dark:border-neutral-800">
                   <h2 className="font-heading font-extrabold text-base text-neutral-900 dark:text-neutral-100 flex items-center justify-between">
-                    <span>Thèmes & Couleurs</span>
-                    {!coverImage && <span className="text-[10px] font-normal text-neutral-400">Fond visible</span>}
+                    <span>Gabarits Éditoriaux</span>
+                    <span className="text-[10px] font-medium text-neutral-400">Conserve votre image IA</span>
                   </h2>
                   <div className="grid grid-cols-1 gap-2">
-                    {stylePresets.map((preset) => (
+                    {COVER_TEMPLATES.map((tpl) => (
                       <button
-                        key={preset.name}
-                        onClick={() => { setSelectedTheme(preset.name); setBgColor(preset.bg); setAccentColor(preset.accent); setCoverImage(null); }}
-                        className={`flex items-center justify-between p-3 rounded-xl border text-xs font-bold transition-all ${selectedTheme === preset.name && !coverImage ? "border-secondary bg-orange-50/60 text-neutral-900 dark:text-neutral-100 shadow-sm" : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-50 dark:bg-neutral-800/50"}`}
+                        key={tpl.id}
+                        onClick={() => selectTemplate(tpl.id)}
+                        className={`flex items-center justify-between p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          templateId === tpl.id
+                            ? "border-secondary bg-orange-50/70 dark:bg-orange-950/30 text-neutral-900 dark:text-neutral-100 shadow-sm"
+                            : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-800/50"
+                        }`}
                       >
-                        <span>{preset.name}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="w-4 h-4 rounded-full border border-neutral-300" style={{ backgroundColor: preset.bg }}></span>
-                          <span className="w-4 h-4 rounded-full" style={{ backgroundColor: preset.accent }}></span>
+                        <div className="min-w-0 pr-2">
+                          <div className="text-xs font-bold">{tpl.name}</div>
+                          <div className="text-[10px] text-neutral-400 truncate">{tpl.tagline}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="w-4 h-4 rounded-full border border-neutral-300" style={{ backgroundColor: tpl.bg }}></span>
+                          <span className="w-4 h-4 rounded-full" style={{ backgroundColor: tpl.accent }}></span>
                         </div>
                       </button>
                     ))}
