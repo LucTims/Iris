@@ -8,7 +8,8 @@ import Image from "next/image";
 import AppLayout from "@/components/AppLayout";
 import { useUser } from "@/hooks/useUser";
 import { useProjects } from "@/hooks/useProjects";
-import { BookOpen, Clock, CheckCircle2, ArrowRight, Download, Palette, Sparkles } from "lucide-react";
+import { BESTSELLER_TEMPLATES } from "@/lib/book/bestsellerTemplates";
+import { BookOpen, ArrowRight, Download, Palette, Sparkles, Flame, MessageSquare } from "lucide-react";
 
 const QuillAnimation = dynamic(() => import("@/components/QuillAnimation"), { ssr: false });
 const ExportBookModal = dynamic(() => import("@/components/ExportBookModal"), { ssr: false });
@@ -139,6 +140,68 @@ function DashboardContent() {
         {!hasProjects && (
           <QuillAnimation />
         )}
+
+        {/* DÉMARRAGE RAPIDE — MODÈLES BEST-SELLERS TIKTOK & CHAT IRIS */}
+        <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-[#F4C5BC]/70 dark:border-orange-900/40 p-5 sm:p-6 shadow-2xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#C84B31] bg-[#FDF3F1] dark:bg-orange-950/50 px-2.5 py-0.5 rounded-full mb-1.5">
+                <Flame className="w-3 h-3" />
+                Modèles Best-Sellers prêts à vendre
+              </span>
+              <h3 className="font-heading font-bold text-base sm:text-lg text-neutral-900 dark:text-neutral-100">
+                Démarrez un ebook rentable en 1 clic
+              </h3>
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                href="/projects/new?mode=chat"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FDF3F1] dark:bg-orange-950/40 hover:bg-orange-100/70 text-[#C84B31] border border-[#F4C5BC]/70 text-xs font-bold transition-colors"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Discuter avec Iris</span>
+              </Link>
+              <Link
+                href="/projects/new?mode=templates"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 text-neutral-700 dark:text-neutral-300 text-xs font-semibold transition-colors"
+              >
+                <span>Tout voir</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {BESTSELLER_TEMPLATES.filter((t) => t.viralTag).map((tpl) => (
+              <Link
+                key={tpl.slug}
+                href={`/projects/new?template=${tpl.slug}`}
+                className="group rounded-xl border border-neutral-200/80 dark:border-neutral-800 hover:border-[#C84B31] bg-neutral-50/50 dark:bg-neutral-800/30 hover:bg-[#FDF3F1]/40 p-4 transition-all flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#C84B31]">
+                      {tpl.shortLabel}
+                    </span>
+                    <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md">
+                      {tpl.estimatedPriceFcfa}
+                    </span>
+                  </div>
+                  <h4 className="font-heading font-bold text-sm text-neutral-900 dark:text-neutral-100 group-hover:text-[#C84B31] transition-colors line-clamp-2 leading-snug">
+                    {tpl.title}
+                  </h4>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-2 leading-snug">
+                    {tpl.subtitle}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#C84B31]">
+                  <span>Utiliser ce modèle</span>
+                  <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                </span>
+              </Link>
+            ))}
+          </div>
+        </div>
 
         {/* 3. CORE METRICS — Only when projects exist */}
         {hasProjects && (

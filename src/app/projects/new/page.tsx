@@ -1,18 +1,24 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, Suspense } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import Sidebar from "@/components/Sidebar";
+import BestsellerTemplatesGallery from "@/components/BestsellerTemplatesGallery";
+import ConversationalOnboarding from "@/components/ConversationalOnboarding";
 import { SIZE_PRESETS, BOOK_MODELS, LENGTH_OPTIONS, bookChargeCeiling, lengthToSizeKey, coinsPerPage } from "@/lib/book/generationPresets";
 import { BOOK_CATEGORIES, BOOK_TONES, EMPTY_IDEA_ANALYSIS, type IdeaAnalysis } from "@/lib/book/ideaAnalysis";
+import { getBestsellerTemplate, type BestsellerTemplate } from "@/lib/book/bestsellerTemplates";
+import type { OnboardingBookBrief } from "@/lib/book/onboardingBrief";
 import { useUser } from "@/hooks/useUser";
 import { useSpeechToText } from "@/hooks/useSpeechToText";
 import { WORK_TYPES, WORK_TYPE_META, type WorkType } from "@/lib/book/work-type";
 import { BLUEPRINT_LIST, type BlueprintId } from "@/lib/book/book-blueprint";
-import { BookOpen, Compass, FileText, Sparkles, Mic, MicOff, Check, ArrowRight, ArrowLeft, Upload, X, ImagePlay, MessageCircleQuestion, AlertTriangle, ChevronDown, Coins } from "lucide-react";
+import { BookOpen, Compass, FileText, Sparkles, Mic, MicOff, Check, ArrowRight, ArrowLeft, Upload, X, ImagePlay, MessageCircleQuestion, AlertTriangle, ChevronDown, Coins, Flame, MessageSquare, ListChecks } from "lucide-react";
 import { IrisMark } from "@/components/IrisLogo";
+
+type CreationMode = "templates" | "chat" | "wizard";
 
 /** Catégorie cohérente avec le type d'ouvrage, quand Iris n'a rien pu proposer. */
 const categoryForBlueprint = (id: BlueprintId): string =>
@@ -29,27 +35,39 @@ const blueprintMismatch = (id: BlueprintId, category: string): string | null => 
 
 const MODEL_STORAGE_KEY = "iris_book_gen_model";
 
-export default function NewBookWizard() {
+function NewBookWizardInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { walletBalance, loading: userLoading } = useUser();
-  const [step, setStep] = useState(1);
+  const initialTemplate = getBestsellerTemplate(searchParams.get("template"));
+  const [creationMode, setCreationMode] = useState<CreationMode>(() => {
+    const m = searchParams.get("mode");
+    if (m === "chat" || m === "wizard" || m === "templates") return m;
+    if (initialTemplate) return "wizard";
+    return "templates";
+  });
+  const [launchingSlug, setLaunchingSlug] = useState<string | null>(null);
+  const [loadedTemplateLabel, setLoadedTemplateLabel] = useState<string | null>(
+    () => initialTemplate?.shortLabel ?? null
+  );
+  const [step, setStep] = useState(() => (initialTemplate ? 4 : 1));
   const totalSteps = 4;
   const formContainerRef = useRef<HTMLDivElement>(null);
   
-  const [formData, setFormData] = useState({
-    title: "",
-    subtitle: "",
-    category: "",
-    audience: "",
-    synopsis: "",
-    tone: "",
+  const [formData, setFormData] = useState(() => ({
+    title: initialTemplate?.title ?? "",
+    subtitle: initialTemplate?.subtitle ?? "",
+    category: initialTemplate?.category ?? "",
+    audience: initialTemplate?.audience ?? "",
+    synopsis: initialTemplate?.synopsis ?? "",
+    tone: initialTemplate?.tone ?? "",
     characters: "",
-    length: LENGTH_OPTIONS[1].value,
-    instructions: "",
+    length: initialTemplate?.length ?? LENGTH_OPTIONS[1].value,
+    instructions: initialTemplate?.instructions ?? "",
     includeToc: true,
-    workType: "ebook" as WorkType,
-    blueprintId: "ebook" as BlueprintId,
-  });
+    workType: (initialTemplate?.workType ?? "ebook") as WorkType,
+    blueprintId: (initialTemplate?.blueprintId ?? "ebook") as BlueprintId,
+  }));
 
   const updateForm = (field: string, value: string | boolean) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -451,6 +469,185 @@ export default function NewBookWizard() {
     }
   };
 
+  /** Crée un projet en 1 clic depuis un modèle Best-Seller ou une fiche du Chat Iris. */
+  const createQuickProject = async (
+    payload: {
+      title: string;
+      subtitle: string;
+      category: string;
+      audience: string;
+      synopsis: string;
+      tone: string;
+      length: string;
+      instructions: string;
+      blueprintId: BlueprintId;
+      workType: WorkType;
+    },
+    slugTag?: string
+  ) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    if (slugTag) setLaunchingSlug(slugTag);
+    let created = false;
+
+    try {
+      const submitted = {
+        ...payload,
+        characters: "",
+        includeToc: true,
+      };
+      try {
+        localStorage.setItem(MODEL_STORAGE_KEY, selectedModel);
+        localStorage.setItem(
+          "iris_current_project",
+          JSON.stringify({
+            ...submitted,
+            model: selectedModel,
+            createdAt: new Date().toISOString(),
+          })
+        );
+      } catch {
+        /* ignore */
+      }
+
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...submitted,
+          model: selectedModel,
+        }),
+      });
+
+      if (!res.ok) {
+        alert("Erreur lors de la création du projet. Veuillez vérifier votre connexion et réessayer.");
+        return;
+      }
+
+      const data = await res.json();
+      if (data.project?.id) {
+        try {
+          localStorage.setItem("iris_current_project_id", data.project.id);
+          localStorage.setItem(`iris_project_model_${data.project.id}`, selectedModel);
+        } catch {
+          /* ignore */
+        }
+        if (typeof window !== "undefined" && (window as any).fbq) {
+          (window as any).fbq("trackCustom", "ProjectCreated", {
+            projectId: data.project.id,
+            workType: payload.workType,
+          });
+        }
+        created = true;
+        router.push(`/redaction?projectId=${data.project.id}&new=true`);
+        return;
+      }
+    } catch (err) {
+      console.error("Erreur création rapide:", err);
+      alert("Erreur lors de la création du projet. Veuillez vérifier votre connexion et réessayer.");
+    } finally {
+      if (!created) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+        setLaunchingSlug(null);
+      }
+    }
+  };
+
+  const handleQuickLaunchTemplate = (tpl: BestsellerTemplate) => {
+    const chaptersHint = tpl.sampleChapters.length
+      ? `\n\nPlan indicatif souhaité :\n${tpl.sampleChapters.map((c, i) => `${i + 1}. ${c}`).join("\n")}`
+      : "";
+    void createQuickProject(
+      {
+        title: tpl.title,
+        subtitle: tpl.subtitle,
+        category: tpl.category,
+        audience: tpl.audience,
+        synopsis: tpl.synopsis,
+        tone: tpl.tone,
+        length: tpl.length,
+        instructions: `${tpl.instructions}${chaptersHint}`,
+        blueprintId: tpl.blueprintId,
+        workType: tpl.workType,
+      },
+      tpl.slug
+    );
+  };
+
+  const handleCustomizeTemplate = (tpl: BestsellerTemplate) => {
+    setFormData((prev) => ({
+      ...prev,
+      title: tpl.title,
+      subtitle: tpl.subtitle,
+      category: tpl.category,
+      audience: tpl.audience,
+      synopsis: tpl.synopsis,
+      tone: tpl.tone,
+      length: tpl.length,
+      instructions: tpl.instructions,
+      blueprintId: tpl.blueprintId,
+      workType: tpl.workType,
+      includeToc: true,
+    }));
+    setLoadedTemplateLabel(tpl.shortLabel);
+    setCreationMode("wizard");
+    setStep(2);
+    scrollToTop();
+  };
+
+  const handleLaunchBrief = (brief: OnboardingBookBrief) => {
+    const wt: WorkType =
+      brief.blueprintId === "guide"
+        ? "guide"
+        : brief.blueprintId === "ebook"
+          ? "ebook"
+          : "livre";
+    const chaptersHint = brief.suggestedChapters.length
+      ? `\n\nPlan envisagé :\n${brief.suggestedChapters.map((c, i) => `${i + 1}. ${c}`).join("\n")}`
+      : "";
+    void createQuickProject({
+      title: brief.title,
+      subtitle: brief.subtitle,
+      category: brief.category,
+      audience: brief.audience,
+      synopsis: brief.synopsis,
+      tone: brief.tone,
+      length: brief.length,
+      instructions: `${brief.instructions}${chaptersHint}`.trim(),
+      blueprintId: brief.blueprintId,
+      workType: wt,
+    });
+  };
+
+  const handleEditBriefInWizard = (brief: OnboardingBookBrief) => {
+    const wt: WorkType =
+      brief.blueprintId === "guide"
+        ? "guide"
+        : brief.blueprintId === "ebook"
+          ? "ebook"
+          : "livre";
+    setFormData((prev) => ({
+      ...prev,
+      title: brief.title,
+      subtitle: brief.subtitle,
+      category: brief.category,
+      audience: brief.audience,
+      synopsis: brief.synopsis,
+      tone: brief.tone,
+      length: brief.length,
+      instructions: brief.instructions,
+      blueprintId: brief.blueprintId,
+      workType: wt,
+      includeToc: true,
+    }));
+    setLoadedTemplateLabel("Fiche générée par Iris");
+    setCreationMode("wizard");
+    setStep(4);
+    scrollToTop();
+  };
+
   const renderStepIndicators = () => {
     return (
       <div className="flex items-center justify-center gap-1 mb-8 w-full max-w-xl mx-auto px-6 sm:px-0">
@@ -486,10 +683,84 @@ export default function NewBookWizard() {
         <div className="w-24"></div>
       </header>
 
-      <main className="flex-1 flex flex-col items-center pt-6 sm:pt-8 pb-0 sm:pb-20 px-0 sm:px-4">
+      <main className="flex-1 flex flex-col items-center pt-5 sm:pt-7 pb-10 sm:pb-20 px-0 sm:px-4">
+        {/* Sélecteur de parcours : Modèles Best-Sellers | Discuter avec Iris | Assistant 4 étapes */}
+        <div className="w-full max-w-2xl mx-auto px-4 sm:px-0 mb-6">
+          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 shadow-2xs">
+            {[
+              { id: "templates" as CreationMode, label: "Modèles Best-Sellers", shortLabel: "Modèles", icon: Flame },
+              { id: "chat" as CreationMode, label: "Discuter avec Iris", shortLabel: "Chat Iris", icon: MessageSquare },
+              { id: "wizard" as CreationMode, label: "Assistant guidé", shortLabel: "Sur mesure", icon: ListChecks },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = creationMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setCreationMode(tab.id);
+                    scrollToTop();
+                  }}
+                  className={`flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    active
+                      ? "bg-[#C84B31] text-white shadow-xs"
+                      : "text-neutral-600 dark:text-neutral-400 hover:bg-neutral-50 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">{tab.label}</span>
+                  <span className="sm:hidden">{tab.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {creationMode === "templates" && (
+          <BestsellerTemplatesGallery
+            launchingSlug={launchingSlug}
+            onQuickLaunch={handleQuickLaunchTemplate}
+            onCustomize={handleCustomizeTemplate}
+            onSwitchToChat={() => {
+              setCreationMode("chat");
+              scrollToTop();
+            }}
+          />
+        )}
+
+        {creationMode === "chat" && (
+          <ConversationalOnboarding
+            isLaunching={isSubmitting}
+            onLaunchBrief={handleLaunchBrief}
+            onEditInWizard={handleEditBriefInWizard}
+          />
+        )}
+
+        {creationMode === "wizard" && (
+        <>
         {renderStepIndicators()}
 
         <div ref={formContainerRef} className="bg-white dark:bg-neutral-900 rounded-t-[32px] sm:rounded-3xl shadow-[0_-10px_40px_rgba(0,0,0,0.05)] sm:shadow-xl border-t sm:border border-neutral-100 dark:border-neutral-800 max-w-2xl w-full p-6 sm:p-10 relative overflow-y-auto flex-1 sm:flex-none flex flex-col">
+          {loadedTemplateLabel && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200 font-semibold min-w-0">
+                <Check className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span className="truncate">
+                  Pré-rempli : <strong>{formData.title || loadedTemplateLabel}</strong>
+                </span>
+              </div>
+              {step === 4 && (
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 underline shrink-0 cursor-pointer"
+                >
+                  Modifier le titre
+                </button>
+              )}
+            </div>
+          )}
           
           <div className="mb-6 sm:mb-8 shrink-0">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FDF3F1] border border-[#F4C5BC]/60 text-[#C84B31] font-bold text-[11px] uppercase tracking-wider mb-2.5">
@@ -1202,9 +1473,25 @@ export default function NewBookWizard() {
           </form>
 
         </div>
+        </>
+        )}
         
       </main>
       </div>
     </div>
+  );
+}
+
+export default function NewBookWizard() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#F9FAFB] dark:bg-neutral-950 flex items-center justify-center">
+          <span className="material-symbols-outlined animate-spin text-3xl text-[#C84B31]">progress_activity</span>
+        </div>
+      }
+    >
+      <NewBookWizardInner />
+    </Suspense>
   );
 }
