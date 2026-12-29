@@ -87,6 +87,11 @@ const $=id=>document.getElementById(id);
 const cl=x=>Math.max(0,Math.min(1,x)), eo=x=>1-Math.pow(1-x,3), back=x=>{const c=1.7;x=cl(x)-1;return 1+(c+1)*x*x*x+c*x*x};
 // Découpe des sous-titres en morceaux de 4 mots max (coupure sur la ponctuation)
 const morceaux=S.map(s=>{const out=[];let cur=[];s.mots.forEach(w=>{cur.push(w);if(cur.length>=4||/[.,?!:…]$/.test(w[0])){out.push(cur);cur=[]}});if(cur.length)out.push(cur);return out});
+// Sous-titre de l'accroche : au mot C.sous_mot, sinon au début de la 2e phrase ; bouton de fin : au mot « écris »/« enregistre ».
+const H=S[0].mots, iS=${JSON.stringify(C.sous_mot ?? null)}??H.findIndex((w,i)=>i>0&&/[.?!…]$/.test(H[i-1][0]));
+const tSous=(H[iS>0?iS:Math.floor(H.length*.55)]||H.at(-1))[1];
+const F=S.at(-1).mots, iC=F.findIndex((w,i)=>i>=3&&/^(écris|enregistre)/i.test(w[0]));
+const tCta=(F[iC>=0?iC:Math.floor(F.length*.6)]||F.at(-1))[1];
 let tipCourant=-1;
 window.setT=function(t){
   $('b1').style.transform='translate('+Math.sin(t*.4)*30+'px,'+Math.cos(t*.3)*24+'px)';
@@ -100,7 +105,7 @@ window.setT=function(t){
   if(k===0){const e=$('hook');e.style.opacity=1;
     e.children[0].style.transform='translateY('+(1-eo(cl(lt/.4)))*80+'px)';e.children[0].style.opacity=cl(lt/.3);
     e.children[1].style.transform='scale('+(0.6+0.4*back(cl((lt-.25)/.45)))+')';e.children[1].style.opacity=cl((lt-.25)/.2);
-    e.children[2].style.opacity=cl((t-s.mots[13][1])/.3);e.children[2].style.transform='translateY('+(1-eo(cl((t-s.mots[13][1])/.4)))*40+'px)';}
+    e.children[2].style.opacity=cl((t-tSous)/.3);e.children[2].style.transform='translateY('+(1-eo(cl((t-tSous)/.4)))*40+'px)';}
   else if(enTip){const a=A[k-1],e=$('tip');e.style.opacity=1;
     if(tipCourant!==k){tipCourant=k;$('num').textContent=k;$('nom').textContent=a.nom;
       $('puces').innerHTML=a.puces.map(p=>'<div class="pu">'+p[0]+'</div>').join('');}
@@ -110,7 +115,7 @@ window.setT=function(t){
     [...$('puces').children].forEach((el,j)=>{const w=s.mots.find(m=>m[0].toLowerCase().startsWith(a.puces[j][1].toLowerCase().replace(/[,.]$/,'')));
       const t0=w?w[1]:s.debut+1.5+j; el.style.opacity=cl((t-t0+.1)/.2); el.style.transform='translateX('+(1-back(cl((t-t0+.1)/.4)))*-120+'px)';});}
   else {const e=$('fin');e.style.opacity=1;const kids=e.children;
-    for(let j=0;j<kids.length;j++){const d=j===3?(s.mots[12][1]-s.debut):j*.18;kids[j].style.opacity=cl((lt-d)/.3);kids[j].style.transform='translateY('+(1-eo(cl((lt-d)/.45)))*50+'px)'+(j===3&&lt>d+.5?' scale('+(1+Math.sin((lt-d)*6)*.025)+')':'');}}
+    for(let j=0;j<kids.length;j++){const d=j===3?(tCta-s.debut):j*.18;kids[j].style.opacity=cl((lt-d)/.3);kids[j].style.transform='translateY('+(1-eo(cl((lt-d)/.45)))*50+'px)'+(j===3&&lt>d+.5?' scale('+(1+Math.sin((lt-d)*6)*.025)+')':'');}}
   // Sous-titres
   const ms=morceaux[k]; let m=ms.findIndex(c=>t<c[c.length-1][2]+.05); if(m<0)m=ms.length-1;
   const vis=t<s.fin+.2&&t>=s.debut;

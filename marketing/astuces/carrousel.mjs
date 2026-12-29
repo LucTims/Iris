@@ -29,11 +29,16 @@ body{width:1080px;height:1920px;overflow:hidden;background:#F8F8F7;font-family:'
 const fond = `<div class="bulle" style="width:900px;height:900px;left:-420px;top:-300px"></div><div class="bulle" style="width:700px;height:700px;right:-380px;bottom:-200px"></div>`;
 const points = k => `<div class="pied">${Array.from({ length: TOT }, (_, i) => `<div class="pt ${i === k ? 'on' : ''}"></div>`).join('')}</div>`;
 
+// Partie du titre soulignée au surligneur : C.couverture.surligne, sinon « N plateformes ».
+const surligner = (t, mot) => {
+  const re = mot ? new RegExp(mot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : /(\d+ plateformes)/;
+  return t.replace(re, (x) => `<span style="background:linear-gradient(transparent 62%,#F0C3B2 62%)">${x}</span>`);
+};
 const pages = [];
 // 1. Couverture
 pages.push(`${fond}<div style="position:absolute;top:330px;left:0;right:0;text-align:center">
  <div style="font-weight:700;font-size:58px;color:#5b524e">${esc(C.couverture.sur)}</div>
- <div style="margin:40px 70px 0;font-weight:900;font-size:128px;line-height:1.02;letter-spacing:-4px">${esc(C.couverture.titre).replace(/(\d+ plateformes)/, '<span style="background:linear-gradient(transparent 62%,#F0C3B2 62%)">$1</span>')}</div>
+ <div style="margin:40px 70px 0;font-weight:900;font-size:128px;line-height:1.02;letter-spacing:-4px">${surligner(esc(C.couverture.titre), C.couverture.surligne ? esc(C.couverture.surligne) : null)}</div>
  <div style="margin-top:70px;display:inline-block;font-weight:800;font-size:48px;background:#161616;color:#F8F8F7;border-radius:60px;padding:22px 46px">${esc(C.couverture.glisse)}</div>
 </div><div class="site">${esc(C.fin.site)}</div>${points(0)}`);
 // 2…N+1. Une astuce par image
@@ -43,8 +48,8 @@ C.astuces.forEach((a, i) => pages.push(`${fond}<div class="haut">${esc(C.bandeau
  <div class="site">${esc(C.fin.site)}</div>${points(i + 1)}`));
 // Dernière : Iris
 pages.push(`${fond}<div style="position:absolute;top:300px;left:0;right:0;text-align:center">${mark(300)}
- <div style="margin:50px 80px 0;font-weight:900;font-size:96px;line-height:1.05;letter-spacing:-2px">Et pour l'écrire ?</div>
- <div style="margin:36px 110px 0;font-weight:600;font-size:56px;line-height:1.3;color:#3b3532">${esc(C.fin.titre)}, de l'idée jusqu'au livre fini.</div>
+ <div style="margin:50px 80px 0;font-weight:900;font-size:96px;line-height:1.05;letter-spacing:-2px">${esc(C.fin.question || "Et pour l'écrire ?")}</div>
+ <div style="margin:36px 110px 0;font-weight:600;font-size:56px;line-height:1.3;color:#3b3532">${esc(C.fin.phrase || `${C.fin.titre}, de l'idée jusqu'au livre fini.`)}</div>
  <div style="margin-top:40px;font-weight:800;font-size:62px;color:#BF6345">${esc(C.fin.site)}</div>
  <div style="margin-top:56px;display:inline-block;font-weight:800;font-size:52px;background:#161616;color:#F8F8F7;border-radius:70px;padding:26px 50px">${esc(C.fin.cta)}</div>
  <div style="margin-top:34px;font-weight:700;font-size:42px;color:#5b524e">📌 Enregistre ce post pour plus tard</div>
