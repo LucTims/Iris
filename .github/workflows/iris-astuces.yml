@@ -1,0 +1,62 @@
+# Fabrique la publication TikTok « astuces » du jour (vidéo avec la voix de Fatou, ou carrousel d'images).
+# Lancé par le hub Cloudflare boombooks-hub (repository_dispatch « iris-astuce ») avec l'idée choisie dans la banque D1.
+# Le résultat est publié en release GitHub, puis produire.mjs rappelle le hub, qui l'envoie sur Telegram.
+# Lancement manuel possible (onglet Actions) en collant le JSON de l'idée.
+name: Astuces Iris
+
+on:
+  repository_dispatch:
+    types: [iris-astuce]
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: 'JSON {"idee_id":…, "essai":…, "format":"astuce"|"carrousel", "contenu":{…}}'
+        required: true
+
+concurrency:
+  group: iris-astuces
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # publier le résultat en release
+
+jobs:
+  publication:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            marketing/astuces
+            marketing/automation-iris/ressources
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Outils
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-inter fonts-noto-color-emoji >/dev/null
+          npm install -g playwright@1.63.0 --silent
+          npx -y playwright@1.63.0 install --with-deps chromium >/dev/null
+
+      - name: Publication
+        env:
+          EPISODE_JSON: ${{ github.event_name == 'repository_dispatch' && toJSON(github.event.client_payload) || inputs.episode }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          IRIS_HUB_URL: https://boombooks-hub.boombooks-auto.workers.dev
+          IRIS_SECRET: ${{ secrets.N8N_RAPPEL_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: node marketing/astuces/produire.mjs "$RUNNER_TEMP/travail"
+
+      - name: Aperçus (en cas d'échec)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: travail
+          path: |
+            ${{ runner.temp }}/travail/contenu.json
+            ${{ runner.temp }}/travail/sortie/*.png
+          retention-days: 3
+          if-no-files-found: ignore
