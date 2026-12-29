@@ -8,7 +8,7 @@ import Image from "next/image";
 import AppLayout from "@/components/AppLayout";
 import { useUser } from "@/hooks/useUser";
 import { useProjects } from "@/hooks/useProjects";
-import { BookOpen, Clock, CheckCircle2, ArrowRight, Download, Palette, Sparkles } from "lucide-react";
+import { BookOpen, ArrowRight, Download, Palette, Sparkles } from "lucide-react";
 
 const QuillAnimation = dynamic(() => import("@/components/QuillAnimation"), { ssr: false });
 const ExportBookModal = dynamic(() => import("@/components/ExportBookModal"), { ssr: false });

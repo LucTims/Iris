@@ -63,17 +63,23 @@ export function detectIntent(userPrompt: string, messages?: Array<any>): "CHAT_O
     }
   }
 
-  // 3. Direct writing / editing action verbs in French & English
-  const actionVerbsRegex = /\b(approfondi|approfondis|approfondir|développe|developpe|développer|developper|réécris|reecris|réécrire|reecrire|modifie|modifier|enrichis|enrichir|rallonge|rallonger|raccourcis|raccourcir|retravaille|retravailler|corrige|corriger|reformule|reformuler|remplace|remplacer|ajoute|ajouter|écris|ecris|écrire|ecrire|rédige|redige|rédiger|rediger)\b/i;
+  // 2b. Follow-up insisting the AI actually apply a missed edit ("non tu n'as pas modifié", "tu n'as rien changé", "ça n'a pas changé")
+  const missedEditComplaint = /(?:pas\s+modifi[ée]e?s?|rien\s+chang[ée]|pas\s+chang[ée]e?s?|pas\s+appliqu[ée]e?s?|pas\s+mis\s+[àa]\s+jour|fais-le\s+vraiment|modifie-le|applique-le|change-le)/i;
+  if (missedEditComplaint.test(lower) && Array.isArray(messages) && messages.length >= 2) {
+    return "MODIFY_CHAPTER";
+  }
 
-  // 4. Document target entities (partie, chapitre, section, manuscrit, texte, extrait, livre, paragraphe, contenu)
-  const targetEntitiesRegex = /\b(chapitre|chap|chapter|partie|section|manuscrit|texte|extrait|livre|paragraphe|contenu|page)\b/i;
+  // 3. Direct writing / editing action verbs in French & English
+  const actionVerbsRegex = /\b(approfondi|approfondis|approfondir|développe|developpe|développer|developper|réécris|reecris|réécrire|reecrire|modifie|modifier|change|changer|renomme|renommer|mets|mettre|mets\s+[àa]\s+jour|mettre\s+[àa]\s+jour|remplace|remplacer|supprime|supprimer|retire|retirer|enrichis|enrichir|rallonge|rallonger|raccourcis|raccourcir|retravaille|retravailler|corrige|corriger|reformule|reformuler|ajoute|ajouter|ins[èe]re|ins[ée]rer|am[ée]liore|am[ée]liorer|transforme|transformer|adapte|adapter|r[ée]vise|r[ée]viser|[ée]dite|[ée]diter|écris|ecris|écrire|ecrire|rédige|redige|rédiger|rediger)\b/i;
+
+  // 4. Document target entities (titre, sous-titre, partie, chapitre, section, manuscrit, texte, extrait, livre, paragraphe, contenu)
+  const targetEntitiesRegex = /\b(titre|sous-titre|chapitre|chap|chapter|introduction|intro|conclusion|sommaire|partie|section|manuscrit|texte|extrait|livre|paragraphe|passage|phrase|ligne|mot|contenu|page|encadr[ée]|tableau|liste|checklist|exemple|d[ée]but|fin)\b/i;
 
   // 5. Deictic / Demonstrative references (cette partie, ce chapitre, cette section, ce texte, la 3ème partie, etc.)
   const deicticRefRegex = /\b(cette|ce|cet|le|la|les|mon|notre|cette partie|ce chapitre|cette section)\b/i;
 
   // 6. Explicit writing orders (tu vas écrire, je voudrais que l'on approfondisse, peux-tu rédiger...)
-  const writingOrderRegex = /(tu vas|je voudrais|peux-tu|pourrais-tu|merci de|va)\s*(écrire|ecrire|rédiger|redige|rediger|développer|developper|approfondir|réécrire|reecrire|modifier|enrichir)/i;
+  const writingOrderRegex = /(tu vas|je voudrais|je veux que|peux-tu|pourrais-tu|merci de|va)\s*(écrire|ecrire|rédiger|redige|rediger|développer|developper|approfondir|réécrire|reecrire|modifier|changer|renommer|remplacer|corriger|ajouter|ins[ée]rer|enrichir|am[ée]liorer)/i;
 
   // Rule A: Explicit writing order
   if (writingOrderRegex.test(lower)) {

@@ -132,9 +132,16 @@ const RichManuscriptEditor = forwardRef<RichManuscriptEditorHandle, RichManuscri
 
   // Modals & Inserters
   const [isImageModalOpen, setIsImageModalOpen] = useState(false);
+  const [imageModalTab, setImageModalTab] = useState<"ai" | "upload">("ai");
   const [imageUrlInput, setImageUrlInput] = useState("");
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  const [aiIlluPrompt, setAiIlluPrompt] = useState("");
+  const [aiIlluStyle, setAiIlluStyle] = useState<"editorial" | "diagram" | "photo" | "watercolor">("editorial");
+  const [aiIlluRatio, setAiIlluRatio] = useState<"16:9" | "4:3" | "1:1">("16:9");
+  const [isGeneratingIllu, setIsGeneratingIllu] = useState(false);
+  const [aiIlluPreview, setAiIlluPreview] = useState<string | null>(null);
+  const [aiIlluError, setAiIlluError] = useState<string | null>(null);
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState("");
   const [linkTextInput, setLinkTextInput] = useState("");
@@ -255,6 +262,32 @@ const RichManuscriptEditor = forwardRef<RichManuscriptEditorHandle, RichManuscri
       const text = editor.state.doc.textBetween(from, to, " ");
       if (!text.trim()) return null;
       return { text, from, to };
+    },
+    scrollToText: (snippet: string) => {
+      if (!editor) return false;
+      const clean = (snippet || "")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      if (!clean) return false;
+      const probe = clean.slice(0, 60);
+      const shortProbe = clean.split(" ").slice(0, 5).join(" ");
+      const root = editor.view.dom;
+      const candidates = Array.from(root.querySelectorAll("h1, h2, h3, p, li, blockquote, div.callout"));
+      const match =
+        candidates.find((el) => (el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase().includes(probe)) ||
+        (shortProbe.length >= 4
+          ? candidates.find((el) => (el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase().includes(shortProbe))
+          : undefined);
+      if (!match) return false;
+      match.scrollIntoView({ behavior: "smooth", block: "center" });
+      match.classList.remove("iris-live-edit-flash");
+      void (match as HTMLElement).offsetWidth;
+      match.classList.add("iris-live-edit-flash");
+      setTimeout(() => match.classList.remove("iris-live-edit-flash"), 3200);
+      return true;
     },
     focus: () => {
       if (editor) {
@@ -541,6 +574,34 @@ const RichManuscriptEditor = forwardRef<RichManuscriptEditorHandle, RichManuscri
       // Redimensionnement indisponible (navigateur ancien, image corrompue) :
       // on envoie le fichier original plutôt que de bloquer l'insertion.
       return file;
+    }
+  };
+
+  const handleGenerateAiIllustration = async () => {
+    if (!aiIlluPrompt.trim() || isGeneratingIllu) return;
+    setIsGeneratingIllu(true);
+    setAiIlluError(null);
+    setAiIlluPreview(null);
+    try {
+      const res = await fetch("/api/generate-illustration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: aiIlluPrompt.trim(),
+          style: aiIlluStyle,
+          aspectRatio: aiIlluRatio,
+          bookContext: `${chapterTitle} (${category || "Livre"})`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.error || "Impossible de générer cette illustration.");
+      }
+      setAiIlluPreview(data.url);
+    } catch (err) {
+      setAiIlluError(err instanceof Error ? err.message : "Erreur lors de la génération.");
+    } finally {
+      setIsGeneratingIllu(false);
     }
   };
 
@@ -1387,6 +1448,15 @@ const RichManuscriptEditor = forwardRef<RichManuscriptEditorHandle, RichManuscri
               background-color: #f8fafc;
               font-weight: bold;
             }
+
+            @keyframes irisLiveEditFlash {
+              0% { background-color: rgba(16, 185, 129, 0.32); box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.18); border-radius: 6px; }
+              70% { background-color: rgba(16, 185, 129, 0.14); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.08); border-radius: 6px; }
+              100% { background-color: transparent; box-shadow: none; }
+            }
+            .iris-live-edit-flash {
+              animation: irisLiveEditFlash 3s ease-out forwards;
+            }
           ` }} />
         </div>
         </div>
@@ -1404,43 +1474,158 @@ const RichManuscriptEditor = forwardRef<RichManuscriptEditorHandle, RichManuscri
       {/* ================= MODALS ================= */}
       {isImageModalOpen && (
         <div className="fixed inset-0 bg-neutral-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-neutral-900 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-5 max-h-[85dvh] overflow-y-auto">
+          <div className="bg-white dark:bg-neutral-900 rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-5 max-h-[88dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-neutral-100 dark:border-neutral-800 pb-3">
               <h3 className="font-heading font-extrabold text-lg text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
                 <span className="material-symbols-outlined text-secondary">image</span>
-                <span>Insérer une Image</span>
+                <span>Illustrer le Chapitre</span>
               </h3>
-              <button onClick={() => setIsImageModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 dark:text-neutral-200">
+              <button onClick={() => setIsImageModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 dark:text-neutral-200 cursor-pointer">
                 <span className="material-symbols-outlined">close</span>
               </button>
             </div>
-            <div className="space-y-2">
-              <label className={`w-full border-2 border-dashed p-5 rounded-2xl flex flex-col items-center justify-center transition-all ${isUploadingImage ? "border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/50 cursor-wait" : "border-neutral-300 hover:border-secondary bg-neutral-50 dark:bg-neutral-800/50 hover:bg-orange-50/50 cursor-pointer"}`}>
-                {isUploadingImage ? (
-                  <>
-                    <span className="material-symbols-outlined text-3xl text-secondary mb-1 animate-spin">progress_activity</span>
-                    <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">Envoi de l&apos;image…</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="material-symbols-outlined text-3xl text-secondary mb-1">upload_file</span>
-                    <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">Cliquer pour choisir un fichier image</span>
-                  </>
+
+            {/* Onglets Générer par IA vs Importer */}
+            <div className="flex gap-1.5 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-2xl">
+              <button
+                type="button"
+                onClick={() => setImageModalTab("ai")}
+                className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  imageModalTab === "ai"
+                    ? "bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-xs"
+                    : "text-neutral-500 hover:text-neutral-800"
+                }`}
+              >
+                <span className="material-symbols-outlined text-base text-secondary">auto_awesome</span>
+                <span>Générer par IA · 20 pièces</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImageModalTab("upload")}
+                className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  imageModalTab === "upload"
+                    ? "bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-xs"
+                    : "text-neutral-500 hover:text-neutral-800"
+                }`}
+              >
+                <span className="material-symbols-outlined text-base">upload_file</span>
+                <span>Importer / URL</span>
+              </button>
+            </div>
+
+            {imageModalTab === "ai" ? (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-neutral-800 dark:text-neutral-200 mb-1.5">
+                    Décrivez l&apos;illustration à créer
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={aiIlluPrompt}
+                    onChange={(e) => setAiIlluPrompt(e.target.value)}
+                    placeholder="Ex : Une jeune entrepreneuse africaine gérant ses commandes clients sur son téléphone dans un atelier lumineux…"
+                    className="w-full px-3.5 py-2.5 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/40 text-xs font-medium focus:border-secondary outline-none resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-neutral-500 uppercase tracking-wider mb-1.5">Style</label>
+                    <select
+                      value={aiIlluStyle}
+                      onChange={(e) => setAiIlluStyle(e.target.value as "editorial" | "diagram" | "photo" | "watercolor")}
+                      className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs font-semibold outline-none"
+                    >
+                      <option value="editorial">Illustration éditoriale</option>
+                      <option value="diagram">Schéma / Infographie</option>
+                      <option value="photo">Photo réaliste</option>
+                      <option value="watercolor">Aquarelle / Conte</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-neutral-500 uppercase tracking-wider mb-1.5">Format</label>
+                    <select
+                      value={aiIlluRatio}
+                      onChange={(e) => setAiIlluRatio(e.target.value as "16:9" | "4:3" | "1:1")}
+                      className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs font-semibold outline-none"
+                    >
+                      <option value="16:9">Panoramique (16:9)</option>
+                      <option value="4:3">Classique (4:3)</option>
+                      <option value="1:1">Carré (1:1)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {aiIlluError && (
+                  <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2">{aiIlluError}</p>
                 )}
-                <input type="file" accept="image/*" onChange={handleLocalFileUpload} disabled={isUploadingImage} className="hidden" />
-              </label>
-              {imageUploadError && (
-                <p className="text-xs font-medium text-red-600">{imageUploadError}</p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider">Lien Web URL</label>
-              <input type="text" value={imageUrlInput} onChange={(e) => setImageUrlInput(e.target.value)} placeholder="https://exemple.com/image.jpg" className="w-full px-4 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs font-medium focus:border-secondary outline-none" />
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
-              <button onClick={() => setIsImageModalOpen(false)} className="px-4 py-2 rounded-xl text-xs font-bold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:bg-neutral-800">Annuler</button>
-              <button onClick={() => insertImageIntoDOM(imageUrlInput)} disabled={!imageUrlInput.trim()} className="bg-secondary text-white px-5 py-2 rounded-xl text-xs font-bold hover:bg-orange-600 transition-colors shadow-xs disabled:opacity-40 disabled:cursor-not-allowed">Insérer l&apos;image</button>
-            </div>
+
+                {aiIlluPreview && (
+                  <div className="rounded-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 bg-neutral-100">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={aiIlluPreview} alt="Aperçu illustration IA" className="w-full max-h-56 object-contain" />
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                  <button
+                    type="button"
+                    onClick={handleGenerateAiIllustration}
+                    disabled={!aiIlluPrompt.trim() || isGeneratingIllu}
+                    className="bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 px-4 py-2 rounded-xl text-xs font-bold hover:opacity-90 transition-opacity disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span className={`material-symbols-outlined text-sm ${isGeneratingIllu ? "animate-spin" : ""}`}>
+                      {isGeneratingIllu ? "progress_activity" : "auto_awesome"}
+                    </span>
+                    <span>{isGeneratingIllu ? "Création en cours…" : aiIlluPreview ? "Régénérer" : "Générer l'image"}</span>
+                  </button>
+
+                  {aiIlluPreview && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        insertImageIntoDOM(aiIlluPreview);
+                        setAiIlluPreview(null);
+                        setAiIlluPrompt("");
+                      }}
+                      className="bg-secondary text-white px-5 py-2 rounded-xl text-xs font-bold hover:bg-orange-600 transition-colors shadow-xs cursor-pointer"
+                    >
+                      Insérer dans le chapitre
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <label className={`w-full border-2 border-dashed p-5 rounded-2xl flex flex-col items-center justify-center transition-all ${isUploadingImage ? "border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/50 cursor-wait" : "border-neutral-300 hover:border-secondary bg-neutral-50 dark:bg-neutral-800/50 hover:bg-orange-50/50 cursor-pointer"}`}>
+                    {isUploadingImage ? (
+                      <>
+                        <span className="material-symbols-outlined text-3xl text-secondary mb-1 animate-spin">progress_activity</span>
+                        <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">Envoi de l&apos;image…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="material-symbols-outlined text-3xl text-secondary mb-1">upload_file</span>
+                        <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">Cliquer pour choisir un fichier image</span>
+                      </>
+                    )}
+                    <input type="file" accept="image/*" onChange={handleLocalFileUpload} disabled={isUploadingImage} className="hidden" />
+                  </label>
+                  {imageUploadError && (
+                    <p className="text-xs font-medium text-red-600">{imageUploadError}</p>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider">Lien Web URL</label>
+                  <input type="text" value={imageUrlInput} onChange={(e) => setImageUrlInput(e.target.value)} placeholder="https://exemple.com/image.jpg" className="w-full px-4 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs font-medium focus:border-secondary outline-none" />
+                </div>
+                <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                  <button onClick={() => setIsImageModalOpen(false)} className="px-4 py-2 rounded-xl text-xs font-bold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:bg-neutral-800">Annuler</button>
+                  <button onClick={() => insertImageIntoDOM(imageUrlInput)} disabled={!imageUrlInput.trim()} className="bg-secondary text-white px-5 py-2 rounded-xl text-xs font-bold hover:bg-orange-600 transition-colors shadow-xs disabled:opacity-40 disabled:cursor-not-allowed">Insérer l&apos;image</button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

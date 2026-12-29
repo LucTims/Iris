@@ -19,6 +19,10 @@ const ExportBookModal = dynamic(() => import("@/components/ExportBookModal"), { 
 const BookInfoModal = dynamic(() => import("@/components/BookInfoModal"), { ssr: false });
 const BookFrontMatter = dynamic(() => import("@/components/BookFrontMatter"), { ssr: false });
 const GeoScoreModal = dynamic(() => import("@/components/GeoScoreModal"), { ssr: false });
+const StudioDiffBanner = dynamic(() => import("@/components/StudioDiffBanner"), { ssr: false });
+const BookOutlineRail = dynamic(() => import("@/components/BookOutlineRail"), { ssr: false });
+const FullBookPreviewModal = dynamic(() => import("@/components/FullBookPreviewModal"), { ssr: false });
+import type { PendingStudioDiff } from "@/components/StudioDiffBanner";
 
 const ChapterGenerateModal = dynamic(() => import("@/components/ChapterGenerateModal"), { ssr: false });
 
@@ -61,6 +65,7 @@ import { SIZE_PRESETS, lengthToSizeKey, modelLabel, BOOK_MODELS } from "@/lib/bo
 import type { BookSizeKey } from "@/lib/book/generationPresets";
 import { bookChargeCeiling, DEFAULT_WRITING_MODEL } from "@/lib/ai/pricing";
 import { mergeChaptersHtml, MERGED_BOOK_TITLE, isOutlineTitle } from "@/lib/book/mergeBook";
+import { applySurgicalPatch, extractIrisEditsFromText } from "@/lib/ai/surgicalPatch";
 import { useSpeechToText } from "@/hooks/useSpeechToText";
 import ReactMarkdown from "react-markdown";
 import { Coins } from "lucide-react";
@@ -69,10 +74,15 @@ export interface ChapterModificationPayload {
   chapterIndex: number;
   chapterId?: string | number;
   chapterTitle?: string;
+  newChapterTitle?: string;
   summary: string;
   newContent?: string;
   previousContent?: string;
   isUndone?: boolean;
+  operation?: "replace_passage" | "insert_after" | "append_section" | "full_rewrite";
+  beforeHtml?: string;
+  afterHtml?: string;
+  reviewStatus?: "pending" | "accepted" | "rejected";
 }
 
 export interface Message {
@@ -81,6 +91,7 @@ export interface Message {
   text: string;
   time: string;
   suggestedTextToInsert?: string;
+  generatedImageUrl?: string;
   chapterModification?: ChapterModificationPayload;
 }
 
@@ -135,10 +146,15 @@ function RedactionContent() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [mobileView, setMobileView] = useState<"editor" | "chat">("editor");
 
-  // Chat Panel Resizing & Collapsing State
-  const [chatWidth, setChatWidth] = useState(420); // Default 420px
+  // Chat Panel Resizing & Collapsing State (ouvert à droite par défaut en mode Live)
+  const [chatWidth, setChatWidth] = useState(410);
   const [isResizing, setIsResizing] = useState(false);
-  const [isChatCollapsed, setIsChatCollapsed] = useState(true);
+  const [isChatCollapsed, setIsChatCollapsed] = useState(false);
+  // Par défaut false = Mode Live ⚡ (modifie en direct dans l'éditeur + scroll/surlignage + bandeau Garder/Annuler)
+  const [reviewDiffMode, setReviewDiffMode] = useState(false);
+  const [pendingDiff, setPendingDiff] = useState<PendingStudioDiff | null>(null);
+  const [isFullPreviewOpen, setIsFullPreviewOpen] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const [selectedAiModel, setSelectedAiModel] = useState("gemini-3.6-flash");
   const [useWebSearch, setUseWebSearch] = useState(() => {
     if (typeof window === "undefined") return true;
@@ -528,15 +544,36 @@ function RedactionContent() {
           if (isFreshEmptyProject) {
             await streamPlanIntoChapter(data.project, firstChapter.id);
           } else {
-            // Load persisted chat history for this project if available
-            const savedChatKey = `iris_chat_history_${data.project.id}`;
-            const savedChatRaw = typeof window !== "undefined" ? localStorage.getItem(savedChatKey) : null;
+            // 1. Charge l'historique persistant depuis Supabase (chat_messages), repli localStorage
             let restoredChat: Message[] = [];
-            if (savedChatRaw) {
-              try {
-                restoredChat = JSON.parse(savedChatRaw);
-              } catch (e) {
-                console.warn("Could not parse saved chat history:", e);
+            try {
+              const msgRes = await fetch(`/api/projects/${data.project.id}/messages`, { cache: "no-store" });
+              if (msgRes.ok) {
+                const msgData = await msgRes.json();
+                if (Array.isArray(msgData?.messages) && msgData.messages.length > 0) {
+                  restoredChat = msgData.messages.map((m: { id: string; sender: string; text: string; created_at?: string }, i: number) => ({
+                    id: Date.now() - 100000 + i,
+                    sender: m.sender === "user" ? "user" : "ai",
+                    text: m.text || "",
+                    time: m.created_at
+                      ? new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                      : "",
+                  }));
+                }
+              }
+            } catch {
+              /* repli localStorage */
+            }
+
+            if (restoredChat.length === 0) {
+              const savedChatKey = `iris_chat_history_${data.project.id}`;
+              const savedChatRaw = typeof window !== "undefined" ? localStorage.getItem(savedChatKey) : null;
+              if (savedChatRaw) {
+                try {
+                  restoredChat = JSON.parse(savedChatRaw);
+                } catch (e) {
+                  console.warn("Could not parse saved chat history:", e);
+                }
               }
             }
 
@@ -547,7 +584,7 @@ function RedactionContent() {
                 {
                   id: 1,
                   sender: "ai",
-                  text: `Bonjour ! Je suis Iris IA, votre co-auteur sur "${data.project.title}". Que voulez-vous faire ?`,
+                  text: `Bonjour ! Je suis Iris IA, votre co-auteur sur "${data.project.title}". Demandez-moi directement de modifier un passage, ajouter un exemple, créer une checklist ou illustrer un chapitre : vous verrez mes propositions en direct à droite.`,
                   time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
                 }
               ]);
@@ -691,12 +728,12 @@ function RedactionContent() {
     };
   }, [currentProjectId]);
 
-  // Resizing Handler via Mouse Drag
+  // Resizing Handler via Mouse Drag (panneau Chat à droite)
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
       if (!isResizing) return;
       const newWidth = window.innerWidth - e.clientX;
-      if (newWidth >= 280 && newWidth <= 720) {
+      if (newWidth >= 300 && newWidth <= 680) {
         setChatWidth(newWidth);
       }
     };
@@ -723,6 +760,175 @@ function RedactionContent() {
     return text ? text.split(/\s+/).length : 0;
   };
   const wordCount = liveWordCount || stripHtmlForWordCount(currentChapter.content);
+  const totalBookWords = useMemo(
+    () =>
+      chapters.reduce((sum, ch) => {
+        if (isOutlineTitle(ch.title)) return sum;
+        return sum + stripHtmlForWordCount(ch.content || "");
+      }, 0),
+    [chapters]
+  );
+
+  // Persiste un ou plusieurs messages dans `chat_messages` (best-effort)
+  const persistChatMessages = useCallback(
+    (entries: Array<{ sender: "user" | "ai"; text: string }>) => {
+      const pId = currentProjectId;
+      if (!pId || entries.length === 0) return;
+      void fetch(`/api/projects/${pId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: entries }),
+      }).catch(() => {});
+    },
+    [currentProjectId]
+  );
+
+  // Accepte (ou garde) la proposition Diff et l'applique au chapitre si pas encore en live
+  const handleAcceptPendingDiff = useCallback(() => {
+    if (!pendingDiff) return;
+    const { messageId, chapterIndex, proposedContent, afterHtml, appliedLive } = pendingDiff;
+    if (!appliedLive) {
+      setActiveChapterIndex(chapterIndex);
+      setChapters((prev) => {
+        const updated = [...prev];
+        if (chapterIndex >= 0 && chapterIndex < updated.length) {
+          locallyEditedIdsRef.current.add(updated[chapterIndex].id);
+          updated[chapterIndex] = { ...updated[chapterIndex], content: proposedContent };
+        }
+        return updated;
+      });
+      setSaveStatus("saving");
+      setTimeout(() => {
+        editorRef.current?.replaceContent(proposedContent);
+        if (afterHtml) setTimeout(() => editorRef.current?.scrollToText(afterHtml), 100);
+      }, 50);
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId && m.chapterModification
+          ? { ...m, chapterModification: { ...m.chapterModification, reviewStatus: "accepted" } }
+          : m
+      )
+    );
+    setPendingDiff(null);
+  }, [pendingDiff]);
+
+  // Refuse (ou annule si déjà appliqué en live) la proposition Diff
+  const handleRejectPendingDiff = useCallback(() => {
+    if (!pendingDiff) return;
+    const { messageId, chapterIndex, previousContent, appliedLive } = pendingDiff;
+    if (appliedLive) {
+      setChapters((prev) => {
+        const updated = [...prev];
+        if (chapterIndex >= 0 && chapterIndex < updated.length) {
+          locallyEditedIdsRef.current.add(updated[chapterIndex].id);
+          updated[chapterIndex] = { ...updated[chapterIndex], content: previousContent };
+        }
+        return updated;
+      });
+      setSaveStatus("saving");
+      setTimeout(() => {
+        editorRef.current?.replaceContent(previousContent);
+      }, 50);
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId && m.chapterModification
+          ? { ...m, chapterModification: { ...m.chapterModification, reviewStatus: "rejected", isUndone: true } }
+          : m
+      )
+    );
+    setPendingDiff(null);
+  }, [pendingDiff]);
+
+  // Ajoute un nouveau chapitre structuré en base (sans détruire les autres)
+  const handleAddNewChapter = async () => {
+    const pId = currentProjectId;
+    const nextNum = chapters.reduce((m, c) => Math.max(m, c.number || 0), 0) + 1;
+    const bodyCount = chapters.filter((c) => !isOutlineTitle(c.title)).length;
+    const newTitle = `Chapitre ${bodyCount + 1} : Nouveau chapitre`;
+    const initialHtml = `<h1>${newTitle}</h1><p></p>`;
+
+    if (pId) {
+      try {
+        const res = await fetch(`/api/projects/${pId}/chapters`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chapters: [{ number: nextNum, title: newTitle, content: initialHtml, status: "Brouillon" }],
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const created = data?.chapters?.[0];
+          if (created) {
+            setChapters((prev) => {
+              const next = [...prev, { id: created.id, number: created.number, title: created.title, content: created.content || initialHtml, status: "Brouillon" as const }];
+              setActiveChapterIndex(next.length - 1);
+              return next;
+            });
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn("Ajout de chapitre impossible:", err);
+      }
+    }
+    setChapters((prev) => {
+      const next = [...prev, { id: Date.now(), number: nextNum, title: newTitle, content: initialHtml, status: "Brouillon" as const }];
+      setActiveChapterIndex(next.length - 1);
+      return next;
+    });
+  };
+
+  // Génère une illustration IA directement depuis le chat Iris et l'insère dans le chapitre
+  const handleGenerateIllustrationFromChat = async (prompt: string) => {
+    setIsAiThinking(true);
+    try {
+      const res = await fetch("/api/generate-illustration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          style: "editorial",
+          aspectRatio: "16:9",
+          projectId: currentProjectId,
+          bookContext: `${bookTitle} — ${currentChapter?.title || ""}`,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.error || "Impossible de générer l'illustration pour le moment.");
+      }
+
+      const imgHtml = `<figure><img src="${data.url}" alt="${prompt.replace(/"/g, "'").slice(0, 120)}" /></figure><p></p>`;
+      const aiText = `Voici l'illustration générée pour **${currentChapter?.title || "ce chapitre"}**. Cliquez sur « Insérer dans le chapitre » ou elle s'ajoute directement à votre manuscrit.`;
+      const aiMsg: Message = {
+        id: Date.now() + 1,
+        sender: "ai",
+        text: aiText,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        generatedImageUrl: data.url,
+        suggestedTextToInsert: imgHtml,
+      };
+      setMessages((prev) => [...prev, aiMsg]);
+      persistChatMessages([{ sender: "ai", text: aiText }]);
+      void refreshWalletRef.current?.();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "Erreur réseau";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: Date.now() + 2,
+          sender: "ai",
+          text: `Impossible de créer cette illustration (${detail}).`,
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        },
+      ]);
+    } finally {
+      setIsAiThinking(false);
+    }
+  };
 
 
   // Envoyer la sélection de l'éditeur vers le chat (Option A)
@@ -807,10 +1013,18 @@ function RedactionContent() {
     };
 
     setMessages((prev) => [...prev, userMsg]);
+    persistChatMessages([{ sender: "user", text: query }]);
     if (!textToSend) setChatInput("");
-    setIsAiThinking(true);
     setMobileView("chat");
     setIsChatCollapsed(false);
+
+    // Commande directe d'illustration depuis le chat
+    if (/^\s*(g[ée]n[èe]re|cr[ée]e|ajoute|fais)\s+(une\s+)?(image|illustration|visuel|sch[ée]ma)\b|\billustre\s+(ce\s+chapitre|cette\s+section)\b/i.test(query)) {
+      void handleGenerateIllustrationFromChat(query);
+      return;
+    }
+
+    setIsAiThinking(true);
 
     const chatRequest = async () => {
       try {
@@ -844,13 +1058,83 @@ function RedactionContent() {
         const contentType = response.headers.get("content-type") || "";
 
         if (contentType.includes("application/json")) {
-          // JSON response returned (MODIFY_CHAPTER intent payload)
+          // JSON response returned (MODIFY_CHAPTER / surgical patch payload)
           const json = await response.json();
-          const chatSummaryText = json.chatSummary || json.summary || json.text || json.message || "Modifications effectuées sur le manuscrit.";
+          const chatSummaryText = json.chatSummary || json.summary || json.text || json.message || "Modifications proposées sur le manuscrit.";
           const modPayload: ChapterModificationPayload | undefined = json.chapterModification;
+          const aiMsgId = Date.now() + 1;
+
+          if (modPayload) {
+            const targetIndex = modPayload.chapterIndex;
+            const targetChap = chapters[targetIndex] || chapters[0];
+            modPayload.previousContent = targetChap?.content || "";
+            modPayload.chapterTitle = targetChap?.title || modPayload.chapterTitle || `Chapitre ${targetIndex + 1}`;
+            modPayload.reviewStatus = reviewDiffMode ? "pending" : "accepted";
+
+            if (targetIndex >= 0 && targetIndex < chapters.length) {
+              setActiveChapterIndex(targetIndex);
+            }
+
+            if (modPayload.newContent !== undefined) {
+              const shouldRenameChapter =
+                Boolean(modPayload.newChapterTitle) &&
+                !/^\s*livre complet\s*$/i.test(targetChap?.title || "");
+
+              if (reviewDiffMode) {
+                // Mode Validation avant application : affiche le bandeau Diff (Accepter / Refuser)
+                setPendingDiff({
+                  messageId: aiMsgId,
+                  chapterIndex: targetIndex,
+                  chapterTitle: modPayload.chapterTitle,
+                  operation: modPayload.operation || "replace_passage",
+                  summary: modPayload.summary,
+                  beforeHtml: modPayload.beforeHtml || "",
+                  afterHtml: modPayload.afterHtml || modPayload.newContent,
+                  previousContent: modPayload.previousContent,
+                  proposedContent: modPayload.newContent,
+                  appliedLive: false,
+                });
+              } else {
+                // Mode Live ⚡ : applique immédiatement dans l'éditeur, scrolle & surligne en direct,
+                // et affiche le bandeau Diff (Garder / Annuler en 1 clic) !
+                setChapters(prev => {
+                  const updated = [...prev];
+                  if (targetIndex >= 0 && targetIndex < updated.length) {
+                    locallyEditedIdsRef.current.add(updated[targetIndex].id);
+                    updated[targetIndex] = {
+                      ...updated[targetIndex],
+                      ...(shouldRenameChapter ? { title: modPayload.newChapterTitle! } : {}),
+                      content: modPayload.newContent!
+                    };
+                  }
+                  return updated;
+                });
+                setSaveStatus("saving");
+                setPendingDiff({
+                  messageId: aiMsgId,
+                  chapterIndex: targetIndex,
+                  chapterTitle: modPayload.chapterTitle,
+                  operation: modPayload.operation || "replace_passage",
+                  summary: modPayload.summary,
+                  beforeHtml: modPayload.beforeHtml || "",
+                  afterHtml: modPayload.afterHtml || modPayload.newContent,
+                  previousContent: modPayload.previousContent,
+                  proposedContent: modPayload.newContent,
+                  appliedLive: true,
+                });
+                const scrollTarget = modPayload.afterHtml || modPayload.newChapterTitle || "";
+                setTimeout(() => {
+                  editorRef.current?.replaceContent(modPayload.newContent!);
+                  if (scrollTarget) {
+                    setTimeout(() => editorRef.current?.scrollToText(scrollTarget), 120);
+                  }
+                }, 60);
+              }
+            }
+          }
 
           const aiMsg: Message = {
-            id: Date.now() + 1,
+            id: aiMsgId,
             sender: "ai",
             text: chatSummaryText,
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -858,43 +1142,10 @@ function RedactionContent() {
           };
 
           setMessages(prev => [...prev, aiMsg]);
-
-          if (modPayload) {
-            const targetIndex = modPayload.chapterIndex;
-            const newContent = modPayload.newContent;
-
-            // Capture previous content and chapter title before mutation (for 1-click Undo)
-            const targetChap = chapters[targetIndex] || chapters[0];
-            modPayload.previousContent = targetChap?.content || "";
-            modPayload.chapterTitle = targetChap?.title || modPayload.chapterTitle || `Chapitre ${targetIndex + 1}`;
-
-            // Execute active chapter switch
-            if (targetIndex >= 0 && targetIndex < chapters.length) {
-              setActiveChapterIndex(targetIndex);
-            }
-
-            if (newContent !== undefined) {
-              // Update React state for chapters & trigger Supabase persistence
-              setChapters(prev => {
-                const updated = [...prev];
-                if (targetIndex >= 0 && targetIndex < updated.length) {
-                  updated[targetIndex] = {
-                    ...updated[targetIndex],
-                    content: newContent
-                  };
-                }
-                return updated;
-              });
-              setSaveStatus("saving");
-
-              // Apply content to TipTap editor
-              setTimeout(() => {
-                editorRef.current?.replaceContent(newContent);
-              }, 50);
-            }
-          }
+          persistChatMessages([{ sender: "ai", text: chatSummaryText }]);
+          void refreshWalletRef.current?.();
         } else {
-          // Plain text stream (CHAT_ONLY intent)
+          // Flux texte en direct (avec support natif des commandes <iris-edit> façon Claude !)
           const aiMessageId = Date.now() + 1;
           setMessages(prev => [...prev, {
             id: aiMessageId,
@@ -914,12 +1165,136 @@ function RedactionContent() {
               done = doneReading;
               if (value) {
                 currentText += decoder.decode(value, { stream: true });
-                setMessages(prev => prev.map(msg => 
-                  msg.id === aiMessageId ? { ...msg, text: currentText } : msg
+                const parsed = extractIrisEditsFromText(currentText);
+                const display =
+                  parsed.visibleText ||
+                  (parsed.hasPendingEditTag ? "Application de la modification dans l'éditeur…" : "");
+                setMessages(prev => prev.map(msg =>
+                  msg.id === aiMessageId ? { ...msg, text: display } : msg
                 ));
               }
             }
+
+            const finalParsed = extractIrisEditsFromText(currentText);
+            let appliedMod: ChapterModificationPayload | undefined;
+
+            if (finalParsed.edits.length > 0) {
+              const firstEdit = finalParsed.edits[0];
+              const targetIndex =
+                typeof firstEdit.chapterIndex === "number" &&
+                firstEdit.chapterIndex >= 0 &&
+                firstEdit.chapterIndex < chapters.length
+                  ? firstEdit.chapterIndex
+                  : activeChapterIndex;
+              const targetChap = chapters[targetIndex] || chapters[0];
+              const previousHtml = targetChap?.content || "";
+
+              let workingHtml = previousHtml;
+              let lastBefore = "";
+              let lastAfter = "";
+              let anyApplied = false;
+
+              for (const ed of finalParsed.edits) {
+                const res = applySurgicalPatch(workingHtml, {
+                  operation: ed.operation,
+                  targetQuote: ed.targetQuote,
+                  newHtml: ed.newHtml,
+                });
+                if (res.applied) {
+                  workingHtml = res.updatedHtml;
+                  lastBefore = res.beforeHtml;
+                  lastAfter = res.afterHtml;
+                  anyApplied = true;
+                }
+              }
+
+              if (anyApplied) {
+                const shouldRenameChapter =
+                  Boolean(firstEdit.newChapterTitle) &&
+                  !/^\s*livre complet\s*$/i.test(targetChap?.title || "");
+
+                appliedMod = {
+                  chapterIndex: targetIndex,
+                  ...(targetChap?.id !== undefined && { chapterId: targetChap.id }),
+                  chapterTitle: firstEdit.newChapterTitle || targetChap?.title || `Chapitre ${targetIndex + 1}`,
+                  ...(firstEdit.newChapterTitle ? { newChapterTitle: firstEdit.newChapterTitle } : {}),
+                  summary: firstEdit.summary || "Modification appliquée en direct dans le manuscrit.",
+                  previousContent: previousHtml,
+                  newContent: workingHtml,
+                  operation: firstEdit.operation,
+                  beforeHtml: lastBefore,
+                  afterHtml: lastAfter,
+                  reviewStatus: reviewDiffMode ? "pending" : "accepted",
+                };
+
+                if (targetIndex >= 0 && targetIndex < chapters.length) {
+                  setActiveChapterIndex(targetIndex);
+                }
+
+                if (reviewDiffMode) {
+                  setPendingDiff({
+                    messageId: aiMessageId,
+                    chapterIndex: targetIndex,
+                    chapterTitle: appliedMod.chapterTitle || `Chapitre ${targetIndex + 1}`,
+                    operation: firstEdit.operation,
+                    summary: appliedMod.summary,
+                    beforeHtml: lastBefore,
+                    afterHtml: lastAfter,
+                    previousContent: previousHtml,
+                    proposedContent: workingHtml,
+                    appliedLive: false,
+                  });
+                } else {
+                  setChapters(prev => {
+                    const updated = [...prev];
+                    if (targetIndex >= 0 && targetIndex < updated.length) {
+                      locallyEditedIdsRef.current.add(updated[targetIndex].id);
+                      updated[targetIndex] = {
+                        ...updated[targetIndex],
+                        ...(shouldRenameChapter ? { title: firstEdit.newChapterTitle! } : {}),
+                        content: workingHtml,
+                      };
+                    }
+                    return updated;
+                  });
+                  setSaveStatus("saving");
+                  setPendingDiff({
+                    messageId: aiMessageId,
+                    chapterIndex: targetIndex,
+                    chapterTitle: appliedMod.chapterTitle || `Chapitre ${targetIndex + 1}`,
+                    operation: firstEdit.operation,
+                    summary: appliedMod.summary,
+                    beforeHtml: lastBefore,
+                    afterHtml: lastAfter,
+                    previousContent: previousHtml,
+                    proposedContent: workingHtml,
+                    appliedLive: true,
+                  });
+                  const scrollTarget = lastAfter || firstEdit.newChapterTitle || "";
+                  setTimeout(() => {
+                    editorRef.current?.replaceContent(workingHtml);
+                    if (scrollTarget) {
+                      setTimeout(() => editorRef.current?.scrollToText(scrollTarget), 120);
+                    }
+                  }, 60);
+                }
+              }
+            }
+
+            const finalVisible =
+              finalParsed.visibleText ||
+              (appliedMod ? appliedMod.summary : "");
+            setMessages(prev => prev.map(msg =>
+              msg.id === aiMessageId
+                ? { ...msg, text: finalVisible, ...(appliedMod ? { chapterModification: appliedMod } : {}) }
+                : msg
+            ));
+
+            if (finalVisible.trim()) {
+              persistChatMessages([{ sender: "ai", text: finalVisible }]);
+            }
           }
+          void refreshWalletRef.current?.();
         }
       } catch (error: any) {
         console.error(error);
@@ -1258,38 +1633,27 @@ function RedactionContent() {
     }
   };
 
-  // FIN DE RÉDACTION : le livre s'affiche d'un seul tenant (« Livre complet »),
-  // sans le sommaire qui n'était que le plan. « Découper en chapitres » reste
-  // disponible. On ne fusionne que si TOUS les chapitres sont rédigés, pour
-  // que « Continuer la rédaction » reste possible après un arrêt.
+  // FIN DE RÉDACTION : on conserve désormais TOUS les chapitres proprement
+  // séparés en base (plus de fusion destructive en un seul bloc « Livre complet »
+  // qui cassait l'édition ciblée et la navigation). Le sommaire dynamique reste
+  // activé et l'aperçu du livre complet est disponible en 1 clic.
   const finalizeGeneratedBook = async (pId: string) => {
     try {
       const res = await fetch(`/api/projects/${pId}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       const rows = toEditorChapters(data.chapters || []).sort((a, b) => a.number - b.number);
-      const body = rows.filter((c) => !isOutlineTitle(c.title));
-      if (rows.length <= 1 || body.length === 0 || body.some((c) => plainLength(c.content) < 40)) return;
-      const merged = {
-        number: 1,
-        title: MERGED_BOOK_TITLE,
-        content: mergeChaptersHtml(rows, { skipOutline: true }),
-        status: "Terminé",
-      };
-      setSaveStatus("saving");
-      const persisted = await replaceChaptersOnServer(pId, rows, [merged]);
-      if (persisted) {
-        setChapters(persisted);
-        setActiveChapterIndex(0);
-        setSaveStatus("saved");
-        // Le chapitre « Sommaire » (le plan) quitte le document : on retient
-        // que le livre a un sommaire, affiché dans l'éditeur et à l'export.
-        if (rows.some((c) => isOutlineTitle(c.title))) await rememberBookHasToc(pId);
-      } else {
-        setSaveStatus("error");
+      if (rows.length === 0) return;
+
+      setChapters(rows);
+      const firstBodyIdx = rows.findIndex((c) => !isOutlineTitle(c.title));
+      setActiveChapterIndex(firstBodyIdx >= 0 ? firstBodyIdx : 0);
+      setSaveStatus("saved");
+      if (rows.some((c) => isOutlineTitle(c.title))) {
+        await rememberBookHasToc(pId);
       }
     } catch (err) {
-      console.warn("Assemblage du livre impossible (les chapitres restent séparés):", err);
+      console.warn("Synchronisation post-rédaction impossible:", err);
     } finally {
       void refreshWalletRef.current?.();
     }
@@ -2494,14 +2858,33 @@ function RedactionContent() {
           </button>
         </div>
 
-        {/* 3. SPLIT WORKSPACE (TEXT EDITOR IN MIDDLE, CHAT ON RIGHT) */}
-        <div className="flex-1 flex flex-col xl:flex-row overflow-hidden relative pb-20 md:pb-0">
-          {/* ================= 3A. RICH MANUSCRIPT EDITOR (MIDDLE / MAIN AREA) ================= */}
+        {/* 3. IRIS STUDIO — SPLIT WORKSPACE (MANUSCRIT LIVE AU CENTRE, CHAT IRIS À DROITE) */}
+        <div ref={workspaceRef} className="flex-1 flex flex-col xl:flex-row overflow-hidden relative pb-20 md:pb-0">
+          {/* ================= 3A. LIVE MANUSCRIPT CANVAS (MIDDLE / MAIN AREA) ================= */}
           <div className={`flex-1 flex flex-col h-full overflow-hidden min-w-0 ${
             mobileView === "editor" ? "flex" : "hidden xl:flex"
           }`}>
+            <BookOutlineRail
+              chapters={chapters}
+              activeIndex={activeChapterIndex}
+              onSelectChapter={(idx) => {
+                setActiveChapterIndex(idx);
+                setMobileView("editor");
+              }}
+              onAddChapter={handleAddNewChapter}
+              onOpenFullPreview={() => setIsFullPreviewOpen(true)}
+              totalBookWords={totalBookWords}
+            />
             {bookActionBar}
+            {pendingDiff && (
+              <StudioDiffBanner
+                diff={pendingDiff}
+                onAccept={handleAcceptPendingDiff}
+                onReject={handleRejectPendingDiff}
+              />
+            )}
             <RichManuscriptEditor
+              key={String(currentChapter.id)}
               ref={editorRef}
               canvasHeader={canvasHeader}
               documentVariant={isOutlineView ? "outline" : "book"}
@@ -2509,17 +2892,19 @@ function RedactionContent() {
               initialContent={currentChapter.content}
               chapterTitle={currentChapter.title}
               onTitleChange={(newTitle) => {
-                const updated = [...chapters];
-                updated[activeChapterIndex].title = newTitle;
-                locallyEditedIdsRef.current.add(updated[activeChapterIndex].id);
-                setChapters(updated);
+                const targetId = currentChapter.id;
+                locallyEditedIdsRef.current.add(targetId);
+                setChapters((prev) =>
+                  prev.map((c) => (c.id === targetId ? { ...c, title: newTitle } : c))
+                );
                 setSaveStatus("saving");
               }}
               onContentChange={(newHtml) => {
-                const updated = [...chapters];
-                updated[activeChapterIndex].content = newHtml;
-                locallyEditedIdsRef.current.add(updated[activeChapterIndex].id);
-                setChapters(updated);
+                const targetId = currentChapter.id;
+                locallyEditedIdsRef.current.add(targetId);
+                setChapters((prev) =>
+                  prev.map((c) => (c.id === targetId ? { ...c, content: newHtml } : c))
+                );
                 setSaveStatus("saving");
               }}
               onWordCountChange={(count) => setLiveWordCount(count)}
@@ -2563,37 +2948,54 @@ function RedactionContent() {
               className={`hidden xl:flex w-1.5 hover:w-2 bg-neutral-200/70 hover:bg-secondary cursor-col-resize transition-all shrink-0 z-20 items-center justify-center group ${
                 isResizing ? "bg-secondary w-2" : ""
               }`}
-              title="Faites glisser pour ajuster la largeur du chat IA"
+              title="Glisser pour ajuster la largeur du chat Iris"
             >
-              <div className="w-1 h-8 rounded-full bg-neutral-400 group-hover:bg-white dark:bg-neutral-900 transition-colors"></div>
+              <div className="w-1 h-8 rounded-full bg-neutral-400 group-hover:bg-white transition-colors"></div>
             </div>
           )}
 
           {/* ================= 3C. AI CHAT ASSISTANT PANEL (RIGHT SIDE, RESIZABLE) ================= */}
           {!isChatCollapsed && (
             <aside
-              className={`h-full bg-white dark:bg-neutral-900 border-l border-neutral-200/80 dark:border-neutral-800 flex-col shrink-0 relative shadow-lg z-10 w-full xl:w-[var(--chat-width)] ${
+              className={`h-full bg-[#FAF9F7] dark:bg-neutral-900 border-l border-neutral-200/80 dark:border-neutral-800 flex-col shrink-0 relative shadow-lg z-10 w-full xl:w-[var(--chat-width)] ${
                 mobileView === "chat" ? "flex" : "hidden xl:flex"
               }`}
               style={{ '--chat-width': `${chatWidth}px` } as React.CSSProperties}
             >
               {/* Chat Header */}
-              <div className="p-3.5 border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 flex items-center justify-between shrink-0 gap-2">
+              <div className="p-3.5 border-b border-neutral-200/70 dark:border-neutral-800 bg-white/90 dark:bg-neutral-900 flex items-center justify-between shrink-0 gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
                   <span className="font-heading font-extrabold text-xs sm:text-sm text-neutral-900 dark:text-neutral-100 truncate">
-                    Iris IA
+                    Iris Studio
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReviewDiffMode((v) => !v)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer ${
+                      !reviewDiffMode
+                        ? "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100"
+                        : "bg-orange-50 border-orange-200 text-secondary hover:bg-orange-100"
+                    }`}
+                    title={
+                      !reviewDiffMode
+                        ? "Mode Live ⚡ actif : Iris modifie en direct dans l'éditeur (avec Garder / Annuler)"
+                        : "Mode Validation Diff : vous validez avant qu'Iris modifie le texte"
+                    }
+                  >
+                    {!reviewDiffMode ? "Live ⚡" : "Valider"}
+                  </button>
+
                   <select
                     value={selectedAiModel}
                     onChange={(e) => setSelectedAiModel(e.target.value)}
                     className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 text-[11px] font-bold px-2 py-1 rounded-lg outline-none cursor-pointer hover:border-secondary transition-all"
                     title="Choisir le modèle d'IA"
                   >
-                    <option value="gemini-3.6-flash">Gemini 2.5 Flash</option>
+                    <option value="gemini-3.6-flash">Auto / Rapide</option>
                     <option value="gpt-4o">ChatGPT (GPT-4o)</option>
                     <option value="claude-sonnet-5">Claude Sonnet</option>
                   </select>
@@ -2609,12 +3011,11 @@ function RedactionContent() {
                     className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                       useWebSearch
                         ? "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100"
-                        : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-800 text-neutral-400 hover:bg-neutral-100 dark:bg-neutral-800"
+                        : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-800 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                     }`}
-                    title={useWebSearch ? "Recherche web activée : l'IA utilise des données réelles et récentes" : "Recherche web désactivée : l'IA utilise uniquement ses connaissances internes"}
+                    title={useWebSearch ? "Recherche web activée" : "Recherche web désactivée"}
                   >
                     <span className="material-symbols-outlined text-sm">{useWebSearch ? "travel_explore" : "explore_off"}</span>
-                    <span className="hidden xl:inline">{useWebSearch ? "Web" : "Web"}</span>
                   </button>
 
                   <button
@@ -2623,12 +3024,14 @@ function RedactionContent() {
                         const welcomeMsg: Message = {
                           id: Date.now(),
                           sender: "ai",
-                          text: `Bonjour ! Je suis Iris IA, votre co-auteur sur "${bookTitle}". Comment puis-je vous aider ?`,
+                          text: `Bonjour ! Je suis Iris IA, votre co-auteur sur "${bookTitle}". Que voulez-vous modifier ou ajouter ?`,
                           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
                         };
                         setMessages([welcomeMsg]);
-                        if (currentProjectId && typeof window !== "undefined") {
-                          localStorage.removeItem(`iris_chat_history_${currentProjectId}`);
+                        setPendingDiff(null);
+                        if (currentProjectId) {
+                          if (typeof window !== "undefined") localStorage.removeItem(`iris_chat_history_${currentProjectId}`);
+                          void fetch(`/api/projects/${currentProjectId}/messages`, { method: "DELETE" }).catch(() => {});
                         }
                       }
                     }}
@@ -2640,7 +3043,7 @@ function RedactionContent() {
 
                   <button
                     onClick={() => setIsChatCollapsed(true)}
-                    className="p-1 rounded-lg text-neutral-400 hover:text-neutral-800 dark:text-neutral-200 hover:bg-neutral-200/60 transition-colors"
+                    className="p-1 rounded-lg text-neutral-400 hover:text-neutral-800 dark:text-neutral-200 hover:bg-neutral-200/60 transition-colors cursor-pointer"
                     title="Masquer le panneau de chat"
                   >
                     <span className="material-symbols-outlined text-lg">close</span>
@@ -2653,31 +3056,39 @@ function RedactionContent() {
                 {messages.map((msg) => (
                   <div
                     key={msg.id}
-                    className={`flex flex-col gap-1.5 max-w-[92%] ${
+                    className={`flex flex-col gap-1.5 max-w-[95%] ${
                       msg.sender === "user" ? "ml-auto items-end" : "items-start"
                     }`}
                   >
                     <div
-                      className={`p-4 rounded-2xl shadow-2xs whitespace-pre-wrap ${
+                      className={`p-3.5 rounded-2xl shadow-2xs whitespace-pre-wrap ${
                         msg.sender === "user"
-                          ? "bg-secondary text-white rounded-tr-xs chat-bubble-user font-medium"
-                          : "bg-neutral-100 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 rounded-tl-xs chat-bubble-text border border-neutral-200/60"
+                          ? "bg-[#C84B31] text-white rounded-tr-xs chat-bubble-user font-medium text-xs sm:text-[13px]"
+                          : "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 rounded-tl-xs chat-bubble-text border border-neutral-200/80 dark:border-neutral-700 text-xs sm:text-[13px]"
                       }`}
                     >
                       {msg.sender === "ai" ? (
-                        <div className="prose prose-sm prose-neutral max-w-none [&>p]:my-1 [&>ul]:my-1 [&>ol]:my-1 [&>li]:my-0.5">
+                        <div className="prose prose-sm prose-neutral dark:prose-invert max-w-none [&>p]:my-1 [&>ul]:my-1 [&>ol]:my-1 [&>li]:my-0.5">
                           <ReactMarkdown>{msg.text}</ReactMarkdown>
                         </div>
                       ) : (
                         msg.text
                       )}
 
-                      {/* Insertion Button if AI proposed manuscript text */}
+                      {/* Aperçu d'illustration IA générée depuis le chat */}
+                      {msg.generatedImageUrl && (
+                        <div className="mt-3 rounded-xl overflow-hidden border border-neutral-200 dark:border-neutral-700 bg-neutral-100">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={msg.generatedImageUrl} alt="Illustration générée par Iris" className="w-full max-h-48 object-cover" />
+                        </div>
+                      )}
+
+                      {/* Insertion Button if AI proposed manuscript text or image */}
                       {msg.suggestedTextToInsert && (
-                        <div className="mt-3 pt-3 border-t border-neutral-200/80 dark:border-neutral-800 flex justify-end">
+                        <div className="mt-3 pt-2.5 border-t border-neutral-200/80 dark:border-neutral-700 flex justify-end">
                           <button
                             onClick={() => handleInsertIntoManuscript(msg.suggestedTextToInsert!)}
-                            className="bg-white dark:bg-neutral-900 hover:bg-orange-50 border border-secondary/40 text-secondary text-xs font-bold px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 shadow-2xs"
+                            className="bg-[#FDF3F1] hover:bg-orange-100 border border-[#F4C5BC] text-[#C84B31] text-xs font-bold px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
                           >
                             <span className="material-symbols-outlined text-sm">add_to_photos</span>
                             <span>Insérer dans le chapitre</span>
@@ -2685,23 +3096,39 @@ function RedactionContent() {
                         </div>
                       )}
 
-                      {/* Action Card for Chapter Modification */}
+                      {/* Carte d'Artefact d'Édition façon Claude */}
                       {msg.chapterModification && (
-                        <div className={`mt-3 pt-3 border-t flex flex-col gap-2.5 -mx-1 -mb-1 p-3 rounded-xl border shadow-2xs ${
-                          msg.chapterModification.isUndone
-                            ? "bg-neutral-50/90 border-neutral-200 dark:border-neutral-800"
-                            : "bg-blue-50/80 border-blue-200/90"
+                        <div className={`mt-3 flex flex-col gap-2 p-3 rounded-xl border shadow-2xs ${
+                          msg.chapterModification.reviewStatus === "pending"
+                            ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800"
+                            : msg.chapterModification.isUndone || msg.chapterModification.reviewStatus === "rejected"
+                            ? "bg-neutral-50/90 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700"
+                            : "bg-blue-50/70 dark:bg-blue-950/30 border-blue-200/90 dark:border-blue-800"
                         }`}>
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span className={`material-symbols-outlined text-base ${
-                                msg.chapterModification.isUndone ? "text-neutral-500 dark:text-neutral-400" : "text-[#1b6df9]"
+                                msg.chapterModification.reviewStatus === "pending"
+                                  ? "text-emerald-600"
+                                  : msg.chapterModification.isUndone
+                                  ? "text-neutral-400"
+                                  : "text-[#1b6df9]"
                               }`}>
-                                {msg.chapterModification.isUndone ? "undo" : "auto_fix_high"}
+                                {msg.chapterModification.reviewStatus === "pending"
+                                  ? "difference"
+                                  : msg.chapterModification.isUndone
+                                  ? "undo"
+                                  : "check_circle"}
                               </span>
                               <span className="text-xs font-extrabold text-neutral-900 dark:text-neutral-100 truncate">
-                                {msg.chapterModification.isUndone ? "Modification annulée • " : "Chapitre modifié • "}
-                                <span className="text-blue-900 font-extrabold">
+                                {msg.chapterModification.reviewStatus === "pending"
+                                  ? "Proposition à valider • "
+                                  : msg.chapterModification.reviewStatus === "rejected"
+                                  ? "Annulée • "
+                                  : msg.chapterModification.isUndone
+                                  ? "Annulée • "
+                                  : "Modifié en direct • "}
+                                <span className="text-[#C84B31] font-extrabold">
                                   {msg.chapterModification.chapterTitle || `Chapitre ${msg.chapterModification.chapterIndex + 1}`}
                                 </span>
                               </span>
@@ -2714,25 +3141,47 @@ function RedactionContent() {
                             </p>
                           )}
 
-                          <div className="flex items-center justify-end gap-2 pt-1 border-t border-neutral-200/50">
-                            {!msg.chapterModification.isUndone && msg.chapterModification.previousContent !== undefined && (
-                              <button
-                                onClick={() => handleUndoModification(msg.id, msg.chapterModification!)}
-                                className="bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-300 text-xs font-bold px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
-                                title="Annuler cette réécriture et restaurer la version précédente"
-                              >
-                                <span className="material-symbols-outlined text-sm text-neutral-500 dark:text-neutral-400">undo</span>
-                                <span>Annuler</span>
-                              </button>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1.5 border-t border-neutral-200/60 dark:border-neutral-700">
+                            {msg.chapterModification.reviewStatus === "pending" && pendingDiff?.messageId === msg.id ? (
+                              <>
+                                <button
+                                  onClick={handleRejectPendingDiff}
+                                  className="bg-white dark:bg-neutral-900 hover:bg-red-50 text-red-600 border border-red-200 text-xs font-bold px-2.5 py-1 rounded-lg transition-all cursor-pointer"
+                                >
+                                  ✕ Refuser
+                                </button>
+                                <button
+                                  onClick={handleAcceptPendingDiff}
+                                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1 rounded-lg transition-all shadow-2xs cursor-pointer"
+                                >
+                                  ✓ Accepter
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                {!msg.chapterModification.isUndone && msg.chapterModification.previousContent !== undefined && (
+                                  <button
+                                    onClick={() => handleUndoModification(msg.id, msg.chapterModification!)}
+                                    className="bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-300 text-xs font-bold px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
+                                    title="Restaurer la version précédente"
+                                  >
+                                    <span className="material-symbols-outlined text-sm text-neutral-500">undo</span>
+                                    <span>Annuler</span>
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => {
+                                    handleGoToChapter(msg.chapterModification!.chapterIndex);
+                                    const snippet = msg.chapterModification!.afterHtml || msg.chapterModification!.newChapterTitle || "";
+                                    if (snippet) setTimeout(() => editorRef.current?.scrollToText(snippet), 150);
+                                  }}
+                                  className="bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 text-xs font-bold px-3 py-1 rounded-lg transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                                >
+                                  <span>Voir dans le texte</span>
+                                  <span className="material-symbols-outlined text-sm">arrow_forward</span>
+                                </button>
+                              </>
                             )}
-
-                            <button
-                              onClick={() => handleGoToChapter(msg.chapterModification!.chapterIndex)}
-                              className="bg-[#1b6df9] hover:bg-blue-600 active:scale-95 text-white text-xs font-bold px-3 py-1 rounded-lg transition-all flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                            >
-                              <span>Aller au chapitre</span>
-                              <span className="material-symbols-outlined text-sm">arrow_forward</span>
-                            </button>
                           </div>
                         </div>
                       )}
@@ -2744,41 +3193,46 @@ function RedactionContent() {
                 ))}
 
                 {isAiThinking && (
-                  <div className="flex items-center gap-2 text-xs font-semibold text-neutral-400 p-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-neutral-500 p-2 bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200/70 w-fit">
                     <span className="material-symbols-outlined text-base text-secondary animate-spin">
                       progress_activity
                     </span>
-                    <span>Iris formule une réponse...</span>
+                    <span>Iris modifie votre manuscrit…</span>
                   </div>
                 )}
                 <div ref={chatBottomRef} />
               </div>
 
-              {/* Quick Action Prompt Chips */}
-              <div className="p-3 bg-neutral-50/50 border-t border-neutral-100 dark:border-neutral-800 flex flex-wrap gap-1.5 shrink-0">
+              {/* Quick Studio Action Chips */}
+              <div className="px-3 py-2 bg-white/80 dark:bg-neutral-900 border-t border-neutral-200/70 dark:border-neutral-800 flex flex-wrap gap-1.5 shrink-0">
                 <button
-                  onClick={() => handleSendMessage("Proposer un plan en 5 chapitres pour ce livre")}
-                  className="px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 hover:text-neutral-900 dark:text-neutral-100 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-300 transition-all shadow-2xs"
+                  onClick={() => handleSendMessage("Ajoute un exemple concret avec des montants en FCFA dans ce chapitre")}
+                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
                 >
-                  Proposer un plan
+                  + Exemple FCFA
                 </button>
                 <button
-                  onClick={() => handleSendMessage("Développer le paragraphe actuel avec plus de détails")}
-                  className="px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 hover:text-neutral-900 dark:text-neutral-100 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-300 transition-all shadow-2xs"
+                  onClick={() => handleSendMessage("Ajoute une checklist actionnable en fin de ce chapitre")}
+                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
                 >
-                  Enrichir le texte
+                  + Checklist
                 </button>
                 <button
-                  onClick={() => handleSendMessage("Proposer 3 titres accrocheurs pour ce projet")}
-                  className="px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 hover:text-neutral-900 dark:text-neutral-100 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-300 transition-all shadow-2xs"
+                  onClick={() => handleSendMessage("Rends l'introduction de ce chapitre plus accrocheuse")}
+                  className="px-2.5 py-1 bg-[#FAF9F7] dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-secondary hover:text-secondary rounded-full text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 transition-all cursor-pointer"
                 >
-                  Idées de titres
+                  Améliorer l&apos;accroche
+                </button>
+                <button
+                  onClick={() => handleSendMessage(`Génère une illustration éditoriale pour illustrer : ${currentChapter?.title || bookTitle}`)}
+                  className="px-2.5 py-1 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800 hover:bg-orange-100 rounded-full text-[11px] font-bold text-[#C84B31] transition-all cursor-pointer"
+                >
+                  ✨ Illustrer
                 </button>
               </div>
 
               {/* Chat Input Bar */}
               <div className="p-3 bg-white dark:bg-neutral-900 border-t border-neutral-200/80 dark:border-neutral-800 shrink-0">
-                {/* Pastille du passage sélectionné (édition ciblée) */}
                 {attachedSelection && (
                   <div className="mb-2 flex items-start gap-2 bg-orange-50 border border-orange-200 rounded-xl px-3 py-2">
                     <span className="material-symbols-outlined text-secondary text-base mt-0.5">content_cut</span>
@@ -2797,7 +3251,6 @@ function RedactionContent() {
                     </button>
                   </div>
                 )}
-                {/* Documents analysés joints au chat */}
                 {(chatAttachments.length > 0 || isAnalyzingChatFile) && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
                     {chatAttachments.map((att, idx) => (
@@ -2838,15 +3291,14 @@ function RedactionContent() {
                     e.preventDefault();
                     handleSendMessage();
                   }}
-                  className={`relative flex items-center bg-neutral-50 dark:bg-neutral-800/50 border rounded-2xl px-2 py-2 focus-within:ring-2 focus-within:ring-secondary/20 focus-within:border-secondary transition-all ${attachedSelection ? "border-secondary/60" : "border-neutral-200 dark:border-neutral-800"}`}
+                  className={`relative flex items-center bg-[#FAF9F7] dark:bg-neutral-800/50 border rounded-2xl px-2 py-2 focus-within:ring-2 focus-within:ring-secondary/20 focus-within:border-secondary transition-all ${attachedSelection ? "border-secondary/60" : "border-neutral-200 dark:border-neutral-700"}`}
                 >
-                  {/* Bouton + : joindre un document à analyser */}
                   <button
                     type="button"
                     onClick={() => chatFileInputRef.current?.click()}
                     disabled={isAnalyzingChatFile}
-                    title="Joindre un document à analyser (20 pièces)"
-                    className="w-8 h-8 rounded-xl flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:bg-neutral-900 transition-colors shrink-0 disabled:opacity-50"
+                    title="Joindre un document de référence à analyser (20 pièces)"
+                    className="w-8 h-8 rounded-xl flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:hover:bg-neutral-900 transition-colors shrink-0 disabled:opacity-50"
                   >
                     <span className="material-symbols-outlined text-xl">add</span>
                   </button>
@@ -2860,12 +3312,11 @@ function RedactionContent() {
                         ? "Écoute en cours, dictez votre message…"
                         : attachedSelection
                         ? "Ex: rends ce passage plus percutant..."
-                        : "Discutez, dictez ou demandez à l'assistant..."
+                        : "Demandez à Iris d'éditer, renommer ou illustrer en direct…"
                     }
                     className="flex-1 min-w-0 bg-transparent border-none outline-none text-xs font-medium text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 py-1 px-1"
                   />
 
-                  {/* Micro : dicter ce qu'on veut modifier */}
                   {micSupported && (
                     <button
                       type="button"
@@ -2874,7 +3325,7 @@ function RedactionContent() {
                       className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-all ${
                         isListening
                           ? "bg-red-500 text-white animate-pulse"
-                          : "text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:bg-neutral-900"
+                          : "text-neutral-500 dark:text-neutral-400 hover:text-secondary hover:bg-white dark:hover:bg-neutral-900"
                       }`}
                     >
                       <span className="material-symbols-outlined text-lg">{isListening ? "stop" : "mic"}</span>
@@ -2883,15 +3334,12 @@ function RedactionContent() {
 
                   <button
                     type="submit"
-                    className="bg-secondary text-white p-2 rounded-xl flex items-center justify-center hover:opacity-90 active:scale-95 transition-all ml-1 shadow-2xs shrink-0"
+                    className="bg-[#C84B31] text-white p-2 rounded-xl flex items-center justify-center hover:opacity-90 active:scale-95 transition-all ml-1 shadow-2xs shrink-0 cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-base">send</span>
                   </button>
                 </form>
 
-                {/* Retour de dictée. Sans cela, un micro refusé ou une coupure
-                    du moteur ne produisait aucun signal : le bouton cessait
-                    simplement de clignoter. */}
                 {isListening && (
                   <p className="text-[11px] text-neutral-500 dark:text-neutral-400 italic px-2 pt-1.5" aria-live="polite">
                     {micInterim ? `« ${micInterim} »` : "Parlez, j'écoute…"}
@@ -2907,6 +3355,19 @@ function RedactionContent() {
           )}
         </div>
       </div>
+
+      {/* Aperçu non destructif du livre complet (Couverture + Sommaire + Tous les chapitres) */}
+      <FullBookPreviewModal
+        isOpen={isFullPreviewOpen}
+        onClose={() => setIsFullPreviewOpen(false)}
+        title={bookTitle}
+        subtitle={projectData?.subtitle || undefined}
+        author={projectData?.author || displayName || undefined}
+        coverUrl={(projectData as any)?.cover_url || null}
+        workType={bookWorkType}
+        chapters={chapters}
+        onOpenExport={() => setIsExportModalOpen(true)}
+      />
 
       {/* Manuscript Import Choice Modal */}
       <ImportManuscriptModal

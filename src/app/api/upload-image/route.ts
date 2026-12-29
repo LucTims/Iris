@@ -6,7 +6,7 @@ import { checkRateLimit } from "@/lib/ratelimit";
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
-const BUCKET = "manuscript-images";
+const ALLOWED_BUCKETS = new Set(["manuscript-images", "covers"]);
 const MAX_BYTES = 8_000_000; // 8 Mo — le client redimensionne déjà avant l'envoi.
 const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
@@ -53,6 +53,8 @@ export async function POST(req: Request) {
 
     const form = await req.formData();
     const file = form.get("file");
+    const requestedBucket = String(form.get("bucket") || "manuscript-images");
+    const targetBucket = ALLOWED_BUCKETS.has(requestedBucket) ? requestedBucket : "manuscript-images";
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "Aucun fichier reçu." }, { status: 400 });
     }
@@ -69,14 +71,14 @@ export async function POST(req: Request) {
 
     const db = admin();
     const { error: upErr } = await db.storage
-      .from(BUCKET)
+      .from(targetBucket)
       .upload(objectPath, bytes, { contentType: file.type, upsert: false });
     if (upErr) {
       console.error("[upload-image] Échec de l'upload Supabase Storage:", upErr.message);
       return NextResponse.json({ error: "Échec de l'envoi de l'image." }, { status: 500 });
     }
 
-    const { data: pub } = db.storage.from(BUCKET).getPublicUrl(objectPath);
+    const { data: pub } = db.storage.from(targetBucket).getPublicUrl(objectPath);
     return NextResponse.json({ url: pub.publicUrl });
   } catch (error) {
     console.error("[upload-image] Erreur inattendue:", error);

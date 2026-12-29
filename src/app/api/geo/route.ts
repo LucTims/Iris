@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimit } from "@/lib/ratelimit";
 import { checkMinimumBalance, deductGenerationCost } from "@/lib/ai/cost-engine";
+import { fallbackChain } from "@/lib/ai/model-fallback";
 import { getAiModel } from "@/lib/ai/search-context";
 
 export const maxDuration = 60;
@@ -41,22 +42,41 @@ export async function POST(req: Request) {
       /* tracking non bloquant */
     }
 
-    const result = await generateObject({
-      model: getAiModel(modelId),
-      system: `Tu es un expert en GEO (Generative Engine Optimization).
+    const geoSchema = z.object({
+      score: z.number().describe("Score de 0 à 100"),
+      feedback: z.array(z.string()).describe("3 recommandations courtes d'amélioration GEO"),
+    });
+
+    let result: Awaited<ReturnType<typeof generateObject<typeof geoSchema>>> | null = null;
+    let usedModel = modelId;
+    const errors: string[] = [];
+
+    for (const candidate of fallbackChain(modelId)) {
+      try {
+        result = await generateObject({
+          model: getAiModel(candidate),
+          system: `Tu es un expert en GEO (Generative Engine Optimization).
 Ton rôle est d'analyser un texte et de donner un score sur 100 de sa "compréhension" par les IAs (Google, Perplexity, ChatGPT), ainsi que 3 recommandations très courtes et précises pour l'améliorer sémantiquement.
 - score: un nombre de 0 à 100.
 - feedback: tableau de 3 strings, recommandations courtes.`,
-      prompt: `Titre du document: ${title}\n\nContenu:\n${(content || "").substring(0, 15000)}`,
-      schema: z.object({
-        score: z.number().describe("Score de 0 à 100"),
-        feedback: z.array(z.string()).describe("3 recommandations courtes d'amélioration GEO"),
-      }),
-    });
+          prompt: `Titre du document: ${title}\n\nContenu:\n${(content || "").substring(0, 15000)}`,
+          schema: geoSchema,
+        });
+        usedModel = candidate;
+        break;
+      } catch (err) {
+        errors.push(`${candidate}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (!result) {
+      console.error("[geo] Tous les fournisseurs ont échoué:", errors.join(" | "));
+      return NextResponse.json({ error: "Impossible de calculer le score GEO pour le moment." }, { status: 503 });
+    }
 
     await deductGenerationCost(
       user.id,
-      modelId,
+      usedModel,
       result.usage,
       "Analyse GEO",
       { projectId, outputText: JSON.stringify(result.object ?? {}) }

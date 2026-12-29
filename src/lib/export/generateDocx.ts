@@ -15,6 +15,7 @@ import {
   ImageRun,
 } from "docx";
 import { extractLeadingHeading } from "./htmlToPdfmake";
+import { sanitizeExportText } from "./sanitizeExportText";
 
 /** Décode une data URI base64 (image) en octets — côté navigateur (atob). */
 function dataUriToBytes(dataUri: string): Uint8Array {
@@ -320,15 +321,8 @@ function parseTextRuns(
       continue;
     }
 
-    // Strip any remaining HTML tags and decode entities
-    const text = segment
-      .replace(/<[^>]*>/g, "")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'");
+    // Strip any remaining HTML tags, decode entities & normalize exotic Unicode
+    const text = sanitizeExportText(segment.replace(/<[^>]*>/g, ""));
 
     if (text) {
       const currentSize = fontSizeStack[fontSizeStack.length - 1] ?? baseSize;
@@ -357,10 +351,10 @@ function parseTextRuns(
 }
 
 const CALLOUT_STYLES: Record<string, { bg: string; border: string; label: string; labelColor: string }> = {
-  info: { bg: "EFF6FF", border: "3B82F6", label: "INFO", labelColor: "1D4ED8" },
-  warning: { bg: "FFF7ED", border: "F97316", label: "ATTENTION", labelColor: "C2410C" },
-  tip: { bg: "F0FDF4", border: "22C55E", label: "CONSEIL", labelColor: "15803D" },
-  example: { bg: "FAF5FF", border: "A855F7", label: "EXEMPLE", labelColor: "7E22CE" },
+  info: { bg: "F8FAFC", border: "334155", label: "INFO", labelColor: "1E293B" },
+  warning: { bg: "F8FAFC", border: "1F2937", label: "ATTENTION", labelColor: "111827" },
+  tip: { bg: "F0FDF4", border: "15803D", label: "CONSEIL", labelColor: "166534" },
+  example: { bg: "F8FAFC", border: "475569", label: "EXEMPLE", labelColor: "334155" },
 };
 
 /**
@@ -410,17 +404,17 @@ function renderCallout(html: string): Table {
  */
 function renderKeyFigure(html: string): Table {
   const inner = html.replace(/^<div[^>]*>/i, "").replace(/<\/div>\s*$/i, "");
-  const text = inner.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").trim();
+  const text = sanitizeExportText(inner.replace(/<[^>]*>/g, "")).trim();
 
   const para = new Paragraph({
-    children: [new TextRun({ text, bold: true, font: "Outfit", size: 36, color: "92400E" })],
+    children: [new TextRun({ text, bold: true, font: "Outfit", size: 36, color: "111827" })],
     alignment: AlignmentType.CENTER,
   });
 
-  const border = { style: BorderStyle.SINGLE, size: 6, color: "F59E0B" };
+  const border = { style: BorderStyle.SINGLE, size: 6, color: "CBD5E1" };
   const cell = new TableCell({
     children: [para],
-    shading: { fill: "FEF3C7", type: ShadingType.CLEAR, color: "auto" },
+    shading: { fill: "F8FAFC", type: ShadingType.CLEAR, color: "auto" },
     margins: { top: 200, bottom: 200, left: 200, right: 200 },
     borders: { top: border, bottom: border, left: border, right: border },
   });
@@ -458,8 +452,8 @@ function renderPullQuote(html: string): Paragraph {
 
 const DIVIDER_TEXT: Record<string, string> = {
   stars: "* * *",
-  ornament: "❖  ❖  ❖",
-  line: "─────────────",
+  ornament: "* * *",
+  line: "•  •  •",
   dots: "•  •  •  •  •",
 };
 
@@ -834,27 +828,12 @@ export async function generateDocx(
     );
   }
 
-  // Filet décoratif seul : la page de titre ne porte aucune marque de
-  // fabrique, le document exporté appartient entièrement à son auteur.
-  titlePageChildren.push(
-    new Paragraph({
-      children: [
-        new TextRun({
-          text: "───────────────",
-          color: "CCCCCC",
-          font: "Outfit",
-          size: 24,
-        }),
-      ],
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 600 },
-    })
-  );
   if (author) {
     titlePageChildren.push(
       new Paragraph({
-        children: [new TextRun({ text: author, font: "Georgia", size: 28, color: "333333" })],
+        children: [new TextRun({ text: sanitizeExportText(author), font: "Georgia", size: 28, color: "333333" })],
         alignment: AlignmentType.CENTER,
+        spacing: { before: 400 },
       })
     );
   }
@@ -873,11 +852,11 @@ export async function generateDocx(
     const effectiveTitle = leadTitle || chapter.title;
 
     const chapterElements: (Paragraph | Table)[] = [
-      // Chapter title
+      // Chapter title (espacement éditorial sobre, sans trait horizontal)
       new Paragraph({
         children: [
           new TextRun({
-            text: effectiveTitle,
+            text: sanitizeExportText(effectiveTitle),
             bold: true,
             font: "Outfit",
             size: 40, // 20pt
@@ -886,19 +865,7 @@ export async function generateDocx(
         ],
         heading: HeadingLevel.HEADING_1,
         alignment: AlignmentType.CENTER,
-        spacing: { before: 600, after: 400 },
-      }),
-      new Paragraph({
-        children: [
-          new TextRun({
-            text: "───────────────",
-            color: "DDDDDD",
-            font: "Outfit",
-            size: 20,
-          }),
-        ],
-        alignment: AlignmentType.CENTER,
-        spacing: { after: 400 },
+        spacing: { before: 600, after: 480 },
       }),
       // Chapter content
       ...htmlToDocxElements(rest),

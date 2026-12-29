@@ -35,6 +35,7 @@ export async function middleware(request: NextRequest) {
     '/projects',
     '/redaction',
     '/cover-studio',
+    '/templates',
     '/analytics',
     '/settings',
     '/billing',

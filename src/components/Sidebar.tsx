@@ -23,6 +23,7 @@ import {
   BookOpen,
   Bot,
   Book,
+  LayoutTemplate,
 } from "lucide-react";
 import { IrisMark } from "@/components/IrisLogo";
 
@@ -63,6 +64,7 @@ export default function Sidebar() {
     { id: "facturation", label: "Portefeuille & Pièces", icon: <CreditCard strokeWidth={1.5} className="w-[22px] h-[22px] shrink-0" />, href: "/billing" },
     { id: "automations", label: "Automatisations (MCP)", icon: <Bot strokeWidth={1.5} className="w-[22px] h-[22px] shrink-0" />, href: "/automations" },
     { id: "guide-livre", label: "Livre offert", badge: "Offert", icon: <BookOpen strokeWidth={1.5} className="w-[22px] h-[22px] shrink-0" />, href: "/guide" },
+    { id: "templates", label: "Templates", badge: "Nouveau", icon: <LayoutTemplate strokeWidth={1.5} className="w-[22px] h-[22px] shrink-0" />, href: "/templates" },
   ];
 
   const bottomNavItems = [

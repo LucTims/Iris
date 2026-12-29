@@ -302,26 +302,26 @@ img {
 }
 /* Callouts */
 .callout {
-  border-left: 4px solid #3b82f6;
-  background-color: #eff6ff;
+  border-left: 4px solid #334155;
+  background-color: #f8fafc;
   padding: 0.8em 1em;
   margin: 1.2em 0;
   border-radius: 4px;
   text-indent: 0;
 }
 .callout p { text-indent: 0; margin-bottom: 0.4em; }
-.callout-warning { border-left-color: #f97316; background-color: #fff7ed; }
-.callout-tip { border-left-color: #22c55e; background-color: #f0fdf4; }
-.callout-example { border-left-color: #a855f7; background-color: #faf5ff; }
+.callout-warning { border-left-color: #1f2937; background-color: #f8fafc; }
+.callout-tip { border-left-color: #15803d; background-color: #f0fdf4; }
+.callout-example { border-left-color: #475569; background-color: #f8fafc; }
 
 /* Key figures & Pull quotes */
 .key-figure {
   text-align: center;
   font-weight: bold;
   font-size: 1.3em;
-  color: #92400e;
-  background-color: #fef3c7;
-  border: 1px solid #f59e0b;
+  color: #111827;
+  background-color: #f8fafc;
+  border: 1px solid #cbd5e1;
   padding: 0.8em;
   margin: 1.5em 0;
   border-radius: 6px;
@@ -375,7 +375,6 @@ mark { background-color: #fef08a; padding: 0.1em 0.2em; }
   <div class="title-page">
     <h1>${escapeXml(title)}</h1>
     ${subtitle ? `<p class="subtitle">${escapeXml(subtitle)}</p>` : ""}
-    <p class="separator">───────────────</p>
   </div>
 </body>
 </html>`

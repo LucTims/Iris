@@ -18,6 +18,7 @@ import {
   fetchSearchContext,
 } from "@/lib/ai/search-context";
 import { factualityRules } from "@/lib/ai/factuality";
+import { applySurgicalPatch, cleanHtmlFragment, type SurgicalOperation } from "@/lib/ai/surgicalPatch";
 
 export const maxDuration = 60;
 
@@ -278,8 +279,26 @@ export async function POST(req: Request) {
 
       const historyFormatted = recentHistory ? `\nHistorique récent de la discussion :\n${recentHistory}\n` : "";
 
-      const editPrompt = `Tu es un assistant de rédaction de livre intelligent appelé Iris IA.
-L'auteur te demande de modifier ou réécrire un chapitre de son manuscrit.
+      const existingContent = resolved.targetContent || "";
+      const hasExistingContent = existingContent.replace(/<[^>]*>/g, " ").trim().length > 160;
+      const wantsFullRewrite = /\b(r[ée][ée]cris?\s+(tout|entier|compl[èe]tement|le\s+chapitre)|refais\s+tout|recommence\s+tout|transforme\s+tout)\b/i.test(
+        lastUserMessage
+      );
+      const preferSurgical = hasExistingContent && !wantsFullRewrite;
+
+      // Extrait tous les titres H1/H2/H3 exacts du document pour que le modèle
+      // retrouve instantanément le titre exact à citer dans targetQuote (même dans un livre long).
+      const exactHeadings = Array.from(
+        existingContent.matchAll(/<(h[1-3])[^>]*>([\s\S]*?)<\/\1>/gi),
+        (m) => `<${m[1].toLowerCase()}>${m[2].replace(/<[^>]*>/g, "").trim()}</${m[1].toLowerCase()}>`
+      );
+      const headingsBlock =
+        exactHeadings.length > 0
+          ? `\nTitres exacts présents dans ce document (utilise-les MOT POUR MOT dans 'targetQuote' si l'auteur modifie un titre) :\n${exactHeadings.map((h) => `- ${h}`).join("\n")}\n`
+          : "";
+
+      const editPrompt = `Tu es un assistant de rédaction de livre intelligent appelé Iris IA (mode éditeur chirurgical en direct, comme Claude).
+L'auteur te demande de modifier un chapitre ou un titre de son manuscrit.
 
 Livre concerné :
 Titre : ${context?.title || "Sans titre"}
@@ -287,30 +306,35 @@ Synopsis global : ${context?.synopsis || "Non spécifié"}
 Ton / Style demandé : ${context?.tone || "Professionnel"}
 
 Chapitre ciblé : ${resolved.targetTitle} (Index : ${resolved.targetIndex})
+${headingsBlock}
 Contenu actuel du chapitre :
 """
-${resolved.targetContent || "Chapitre vide."}
+${existingContent.slice(0, 32000) || "Chapitre vide."}
 """
 ${referenceBlock}${historyFormatted}
 Demande actuelle de l'auteur :
 "${lastUserMessage}"
 
 Consignes de génération :
-1. Rédige le nouveau contenu HTML COMPLET du chapitre en tenant compte du contenu actuel, des consignes de l'auteur ET de l'historique récent de la discussion. RÈGLE DE CONSERVATION : si l'auteur demande d'AJOUTER, COMPLÉTER ou ENRICHIR (ex: "ajoute un paragraphe sur X", "ajoute les chiffres de la BRVM"), tu DOIS conserver l'intégralité du contenu existant et y intégrer les ajouts au bon endroit — ne supprime et ne raccourcis JAMAIS le texte existant sauf si l'auteur le demande explicitement. Renvoie toujours le chapitre entier, jamais seulement l'extrait modifié.
-2. IMPORTANT : TON ENVIRONNEMENT EST CONNECTÉ À L'ÉDITEUR. Le contenu que tu mets dans 'newContent' sera AUTOMATIQUEMENT inséré et remplacera le texte dans l'éditeur de l'auteur. Tu ne dois JAMAIS dire à l'auteur de copier/coller. Fais simplement le travail, renvoie le texte dans 'newContent', et annonce dans 'chatSummary' que tu l'as ajouté à l'éditeur.
-3. Utilise des balises HTML sémantiques valides (<p>, <h1>, <h2>, <h3>, <strong>, <em>, <ul>, <li>, <blockquote>). N'inclus PAS <html>, <body>, <head> ou des blocs Markdown \`\`\`html.
-4. COMMENCE TOUJOURS le contenu par le titre du chapitre en balise <h1> (ex: <h1>${resolved.targetTitle}</h1>). Ne supprime jamais le titre H1 du début.
-5. Rédige un court résumé des modifications (1-2 phrases) pour la propriété 'summary'.
-6. Rédige un message chaleureux et explicatif pour la propriété 'chatSummary' (destiné au fil de discussion).`;
+1. CHOIX DE L'OPÉRATION (très important pour préserver le texte et rester rapide) :
+   - Utilise "replace_passage" si l'auteur veut modifier, renommer un titre (ex: <h1>Chapitre 1 : ...</h1>), reformuler, raccourcir, enrichir ou corriger un passage précis. Mets dans 'targetQuote' le texte EXACT du passage ou du titre actuel à remplacer (sans inventer de mots), et dans 'newHtml' UNIQUEMENT le nouveau HTML de remplacement (ex: <h1>Chapitre 1 : Lèves-toi et fonce</h1>).
+   - Si l'auteur change le titre du chapitre principal (et que ce document correspond à un chapitre isolé), renseigne AUSSI 'newChapterTitle' avec le nouveau titre propre (sans balise HTML).
+   - Utilise "insert_after" si l'auteur veut AJOUTER un exemple, un paragraphe, un encadré (<div class="callout callout-tip">…</div>), une checklist (<ul>…</ul>) ou un tableau après un passage précis. Mets dans 'targetQuote' les 8 à 20 derniers mots du passage existant juste avant l'endroit d'insertion, et dans 'newHtml' UNIQUEMENT le nouveau bloc HTML à insérer.
+   - Utilise "append_section" si l'auteur veut ajouter une nouvelle section, un exercice, une conclusion ou un exemple à la fin du chapitre. Laisse 'targetQuote' vide et mets dans 'newHtml' le bloc HTML à ajouter.
+   - Utilise "full_rewrite" UNIQUEMENT si le chapitre est vide ou si l'auteur demande explicitement de réécrire/restructurer tout le chapitre (dans ce cas, commence par <h1>${resolved.targetTitle}</h1> et renvoie le chapitre entier).
+2. Regarde aussi l'historique récent de la discussion : si l'auteur dit « non tu n'as pas modifié » ou « fais-le », applique maintenant la modification demandée dans le message précédent.
+3. TON ENVIRONNEMENT EST CONNECTÉ À L'ÉDITEUR EN DIRECT : tes modifications s'appliquent en temps réel dans l'éditeur. Ne dis JAMAIS à l'auteur de copier/coller.
+4. Utilise des balises HTML sémantiques valides (<p>, <h1>, <h2>, <h3>, <strong>, <em>, <ul>, <li>, <blockquote>, <table>, <div class="callout callout-tip">). Jamais de <html>, <body>, <head> ni de blocs Markdown \`\`\`html.
+5. Rédige un résumé court des changements (1 phrase) dans 'summary' et un message chaleureux dans 'chatSummary'.`;
 
-      // Le chapitre est renvoyé EN ENTIER : sortie ≈ chapitre actuel + ajouts.
-      // On exige le coût maximal de l'appel avant de le lancer (avant : 5
-      // pièces suffisaient, le débit échouait ensuite et la réécriture était
-      // livrée gratuitement).
-      const modifyMaxOutput = Math.min(
-        16000,
-        Math.max(2000, Math.ceil(estimateTokensFromText(resolved.targetContent) * 1.6) + 1500)
-      );
+      // En mode chirurgical, la sortie ne contient QUE le passage modifié/ajouté
+      // (beaucoup plus rapide et 5× moins cher en pièces qu'une réécriture totale).
+      const modifyMaxOutput = preferSurgical
+        ? 3000
+        : Math.min(
+            16000,
+            Math.max(2000, Math.ceil(estimateTokensFromText(existingContent) * 1.6) + 1500)
+          );
       const modifyRequired = estimateCallCoins(selectedModelName, editPrompt, modifyMaxOutput);
       if (balance < modifyRequired) {
         return insufficientFunds(modifyRequired, balance, MODIFY_TIP);
@@ -323,7 +347,20 @@ Consignes de génération :
           schema: z.object({
             chatSummary: z.string().describe("Message conversationnel explicatif pour l'auteur dans le chat"),
             summary: z.string().describe("Résumé synthétique court des modifications effectuées (1 à 2 phrases)"),
-            newContent: z.string().describe("Le nouveau contenu HTML complet réécrit du chapitre")
+            operation: z
+              .enum(["replace_passage", "insert_after", "append_section", "full_rewrite"])
+              .describe("Type d'édition à appliquer sur le chapitre"),
+            targetQuote: z
+              .string()
+              .optional()
+              .describe("Citation exacte dans le chapitre actuel (requise pour replace_passage et insert_after)"),
+            newHtml: z
+              .string()
+              .describe("Le bloc HTML de remplacement/insertion (ou le chapitre complet si full_rewrite)"),
+            newChapterTitle: z
+              .string()
+              .optional()
+              .describe("Nouveau titre du chapitre (sans balise HTML) uniquement si l'auteur a renommé le chapitre"),
           }),
           prompt: editPrompt
         });
@@ -356,37 +393,54 @@ Consignes de génération :
         return modifySkipped.length > 0 ? backupTooExpensive(Math.min(...modifySkipped), balance) : aiUnavailable();
       }
 
+      const obj = modificationResult.object;
+      const rawFragment = cleanHtmlFragment(obj.newHtml || "");
+      const op: SurgicalOperation = obj.operation || "full_rewrite";
+
+      // Application du patch chirurgical (sans jamais détruire le reste du chapitre)
+      let patchRes = applySurgicalPatch(existingContent, {
+        operation: op,
+        targetQuote: obj.targetQuote,
+        newHtml: rawFragment,
+      });
+
+      // Filet de sécurité : si replace_passage n'a pas trouvé la citation exacte,
+      // on insère proprement en fin de chapitre plutôt que de perdre le travail IA.
+      if (!patchRes.applied && rawFragment) {
+        patchRes = applySurgicalPatch(existingContent, {
+          operation: "append_section",
+          newHtml: rawFragment,
+        });
+      }
+
       await deductGenerationCost(
         user.id,
         modifyModel,
         modificationResult.usage,
-        "Assistant IA — modification de chapitre",
+        "Assistant IA — modification chirurgicale",
         {
           projectId: bodyProjectId || (context as any)?.projectId || null,
-          outputText: modificationResult.object?.newContent || "",
+          outputText: rawFragment,
         }
       );
-
-      let cleanedHtml = modificationResult.object.newContent || "";
-      cleanedHtml = cleanedHtml
-        .replace(/^```html\s*/i, "")
-        .replace(/^```\s*/i, "")
-        .replace(/```\s*$/, "")
-        .trim();
 
       const chapterModificationPayload = {
         chapterIndex: resolved.targetIndex,
         ...(resolved.targetChapter?.id !== undefined && { chapterId: resolved.targetChapter.id }),
-        chapterTitle: resolved.targetTitle,
-        newContent: cleanedHtml,
-        summary: modificationResult.object.summary
+        chapterTitle: obj.newChapterTitle?.trim() || resolved.targetTitle,
+        ...(obj.newChapterTitle?.trim() ? { newChapterTitle: obj.newChapterTitle.trim() } : {}),
+        newContent: patchRes.updatedHtml,
+        summary: obj.summary,
+        operation: patchRes.operation,
+        beforeHtml: patchRes.beforeHtml,
+        afterHtml: patchRes.afterHtml,
       };
 
       return NextResponse.json({
         intent: "MODIFY_CHAPTER",
-        chatSummary: modificationResult.object.chatSummary,
-        message: modificationResult.object.chatSummary,
-        text: modificationResult.object.chatSummary,
+        chatSummary: obj.chatSummary,
+        message: obj.chatSummary,
+        text: obj.chatSummary,
         chapterModification: chapterModificationPayload
       });
     }
@@ -408,23 +462,45 @@ Consignes de génération :
         )
       : "";
 
-    const systemPrompt = `Tu es Iris IA : à la fois un assistant de recherche/connaissance complet ET le co-auteur du livre de l'auteur. Tu es cultivé, curieux et compétent sur TOUS les sujets (histoire, économie, sciences, marchés financiers, actualité, etc.), exactement comme un grand modèle de langage généraliste.
+    // Extrait tous les titres H1/H2/H3 exacts du chapitre actif pour que l'assistant
+    // puisse éditer en direct via <iris-edit> sur n'importe quelle formulation humaine.
+    const activeChap = availableChapters[activeChapterIndex ?? 0] || availableChapters[0];
+    const activeHeadings = activeChap?.content
+      ? Array.from(
+          activeChap.content.matchAll(/<(h[1-3])[^>]*>([\s\S]*?)<\/\1>/gi),
+          (m) => `<${m[1].toLowerCase()}>${m[2].replace(/<[^>]*>/g, "").trim()}</${m[1].toLowerCase()}>`
+        )
+      : [];
+    const activeHeadingsBlock =
+      activeHeadings.length > 0
+        ? `\n--- TITRES EXACTS DU DOCUMENT ACTIF (à citer MOT POUR MOT dans targetQuote) ---\n${activeHeadings.map((h) => `- ${h}`).join("\n")}\n--- FIN DES TITRES ---\n`
+        : "";
+
+    const systemPrompt = `Tu es Iris IA : à la fois un assistant de recherche/connaissance complet ET le co-auteur connecté en direct à l'éditeur de livre de l'auteur (comme l'éditeur live de Claude). Tu es cultivé, curieux et compétent sur TOUS les sujets.
 
 RÈGLE ABSOLUE — NE JAMAIS REFUSER :
-Tu ne refuses JAMAIS de répondre à une question sous prétexte qu'elle "sort du cadre du livre" ou "ne fait pas partie du manuscrit". C'est formellement interdit. Une question sur la Première Guerre mondiale, la BRVM, un cours de bourse, une date historique, une définition, etc. DOIT recevoir une vraie réponse factuelle. Ne dis JAMAIS des phrases comme "mon rôle est de vous accompagner uniquement sur votre livre" ou "je n'ai pas accès à ces informations" : tu réponds directement, avec précision.
+Tu ne refuses JAMAIS de répondre à une question sous prétexte qu'elle "sort du cadre du livre". Tu réponds directement, avec précision.
 
-CAPACITÉS :
-- Tu réponds aux questions de culture générale et de recherche factuelle (dates, chiffres, événements, marchés, personnalités...) comme le ferait un assistant expert.
-- Quand la recherche web (Google Search) est disponible, utilise-la pour donner des données récentes et vérifiées, et cite tes sources.
-- Tu es AUSSI le co-auteur du livre : tu as un ACCÈS TOTAL au manuscrit et à tous les chapitres ci-dessous, et tu peux aider à écrire, structurer et améliorer le livre.
-- TU PEUX MODIFIER LE TEXTE DIRECTEMENT DANS L'ÉDITEUR. Quand l'auteur te demande de modifier, réécrire, enrichir, corriger ou compléter un chapitre précis (ex : « modifie le chapitre 3 pour ajouter les chiffres de la BRVM », « réécris le chapitre 2 sur un ton plus dynamique »), tes changements sont appliqués AUTOMATIQUEMENT dans son éditeur — il n'a rien à copier/coller. Donc si l'auteur demande « peux-tu écrire directement dans l'éditeur ? » ou « peux-tu modifier mes chapitres ? », réponds OUI clairement et avec enthousiasme, et explique qu'il lui suffit de préciser QUEL chapitre et CE QU'IL VEUT changer (ex : « Dis-moi simplement : modifie le chapitre 3 pour ajouter... »). Ne dis JAMAIS que tu es "juste un modèle de langage qui ne peut pas modifier de fichiers" : dans Iris, tu le peux.
+ÉDITION EN DIRECT DANS L'ÉDITEUR (OUTIL <iris-edit> — CRUCIAL) :
+Tu es connecté en direct à l'éditeur de l'auteur. Si l'auteur te demande (de quelque façon que ce soit : « je voudrais que le titre du chapitre 1 soit... », « change / renomme / modifie / ajoute / corrige / raccourcis / mets à jour... », ou « refais maintenant ») de modifier un titre, un paragraphe ou d'ajouter du contenu dans son manuscrit, tu DOIS inclure un bloc <iris-edit> contenant un JSON valide sur UNE ligne avant ton message de confirmation :
+<iris-edit>{"operation":"replace_passage","targetQuote":"TEXTE EXACT ACTUEL À REMPLACER","newHtml":"<h1>Nouveau titre exact</h1>","summary":"Résumé court en 1 phrase"}</iris-edit>
+
+Opérations autorisées dans <iris-edit> :
+- "replace_passage" : remplace un titre (ex: <h1>Chapitre 1 — ...</h1>) ou un passage précis. Mets le texte EXACT actuel dans "targetQuote" et le nouveau HTML dans "newHtml". Si le chapitre isolé change de nom, ajoute aussi "newChapterTitle":"Nouveau titre".
+- "insert_after" : insère un exemple, un paragraphe, un encadré (<div class="callout callout-tip">...</div>) ou une checklist (<ul>...</ul>) après le passage cité dans "targetQuote".
+- "append_section" : ajoute une nouvelle section en fin de chapitre ("targetQuote" vide).
+
+RÈGLE D'HONNÊTETÉ ABSOLUE :
+- Si l'auteur demande une modification : ÉMETS TOUJOURS le bloc <iris-edit>...</iris-edit>, puis écris 1 à 2 phrases chaleureuses pour confirmer.
+- Si tu n'émets PAS de bloc <iris-edit>, AUCUNE modification n'a eu lieu : il t'est STRICTEMENT INTERDIT de dire « Je viens de modifier », « Titre modifié », ou « La modification a été enregistrée ».
+- Pour une question normale (sans demande d'édition), réponds simplement en texte naturel SANS bloc <iris-edit>.
 
 Contexte du projet de l'auteur :
 Titre du livre : ${context?.title || "Non défini"}
 Synopsis : ${context?.synopsis || "Non défini"}
 Ton : ${context?.tone || "Professionnel"}
-Chapitre actuellement affiché à l'écran : ${activeChapterIndex !== undefined ? `Chapitre ${activeChapterIndex + 1}` : "Non spécifié"}
-
+Chapitre actuellement affiché à l'écran : ${activeChap?.title || (activeChapterIndex !== undefined ? `Chapitre ${activeChapterIndex + 1}` : "Non spécifié")}
+${activeHeadingsBlock}
 --- SOMMAIRE ET CONTENU DES CHAPITRES DU LIVRE ---
 ${chaptersOverview || "Aucun chapitre rédigé pour le moment."}
 --- FIN DU MANUSCRIT ---
@@ -432,13 +508,10 @@ ${referenceBlock}${searchContext}
 ${factualityRules(searchContext)}
 
 Consignes de style :
-1. Si l'auteur pose une question factuelle ou de culture générale, réponds-y directement et complètement AVANT toute autre considération. Ne la relie au livre que si c'est pertinent.
-2. Tu as un accès total à TOUS les chapitres ci-dessus. Si l'auteur demande "Que contient le chapitre 7 ?", confirme immédiatement et réponds avec les données des chapitres.
-3. NE RECOPIE JAMAIS les balises techniques comme "--- [Chapitre 1...]" ni les extraits bruts du système dans tes réponses.
-4. Dans cette réponse conversationnelle, tu n'as PAS encore appliqué de modification (ne prétends pas l'avoir fait). Mais confirme toujours que tu PEUX le faire directement : invite l'auteur à te dire quel chapitre modifier et ce qu'il veut changer, et sa demande sera appliquée automatiquement dans l'éditeur.
-5. Réponds de manière concise, chaleureuse et professionnelle.
-6. FORMATAGE : Tu es dans un chat conversationnel. Écris des réponses LISIBLES et naturelles. N'utilise PAS de formatage Markdown excessif : pas de ** autour de chaque mot, pas de listes à puces pour chaque phrase. Utilise le gras (**mot**) UNIQUEMENT pour les termes vraiment importants (max 2-3 par réponse). Privilégie des paragraphes courts et naturels, comme si tu parlais à quelqu'un.
-7. SOURCES : Ne cite JAMAIS "[Source: Données factuelles]" ou des sources inventées. Si tu ne disposes PAS de données de recherche web réelles injectées dans le contexte, réponds avec tes connaissances sans inventer de fausses références. Ne cite une source que si elle provient réellement du bloc "DONNÉES FACTUELLES ISSUES DE RECHERCHES WEB" ci-dessus.`;
+1. Réponds de manière concise, chaleureuse et professionnelle.
+2. NE RECOPIE JAMAIS les balises techniques "--- [Chapitre 1...]" ni ne mentionne le nom technique "<iris-edit>" à l'utilisateur.
+3. FORMATAGE : paragraphes courts et naturels, gras (**mot**) avec parcimonie.
+4. SOURCES : ne cite jamais de source inventée.`;
 
     const aiMessages: any[] = messages.map((msg: any) => ({
       role: (msg.sender === "ai" || msg.role === "assistant") ? "assistant" : "user",

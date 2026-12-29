@@ -4,6 +4,7 @@ import {
   htmlToPdfmakeContent,
   extractLeadingHeading,
 } from "@/lib/export/htmlToPdfmake";
+import { sanitizeExportText } from "@/lib/export/sanitizeExportText";
 import { bookFontPairing, detectGenre } from "@/lib/ai/book-style";
 import { resolveWorkType, workTypeLayout } from "@/lib/book/work-type";
 import { PDF_FONT_KEYS } from "@/lib/export/fontRegistry";
@@ -191,7 +192,8 @@ function buildDocDefinition(opts: BuildOptions): BuiltDoc {
   const pairing = bookFontPairing(category);
   const bodyFont = style.bodyFont || pairing.body;
   const displayFont = style.headingFont || pairing.display;
-  const accent = style.accentColor || "#b08d57";
+  // Couleur d'accent sobre par défaut (encre noire éditoriale, sans orange/marron)
+  const accent = style.accentColor || "#1f2937";
 
   // Format de page : choix explicite, sinon « impression » = 6×9 po, « numérique » = A4.
   const pageFormat: PageFormatKey = style.pageFormat || (format === "print" ? "6x9" : "a4");
@@ -214,21 +216,24 @@ function buildDocDefinition(opts: BuildOptions): BuiltDoc {
   }
 
   // Page de titre intérieure : titre, sous-titre, auteur.
-  content.push({ text: (title || "Sans titre").toUpperCase(), style: "coverTitle", margin: [0, Math.round(pageH * 0.24), 0, 10] });
-  if (subtitle) content.push({ text: subtitle, style: "coverSubtitle" });
+  const safeTitle = sanitizeExportText(title || "Sans titre");
+  const safeSubtitle = subtitle ? sanitizeExportText(subtitle) : undefined;
+  const safeAuthor = author ? sanitizeExportText(author) : undefined;
+  content.push({ text: safeTitle.toUpperCase(), style: "coverTitle", margin: [0, Math.round(pageH * 0.24), 0, 10] });
+  if (safeSubtitle) content.push({ text: safeSubtitle, style: "coverSubtitle" });
   if (layout.ornaments) {
-    content.push({ text: "❦", alignment: "center", color: accent, fontSize: 18, margin: [0, 30, 0, 0] });
+    content.push({ text: "* * *", alignment: "center", color: accent, fontSize: 13, characterSpacing: 4, margin: [0, 30, 0, 0] });
   }
-  if (author) {
-    content.push({ text: author, style: "coverAuthor", margin: [0, layout.ornaments ? 40 : 60, 0, 0] });
+  if (safeAuthor) {
+    content.push({ text: safeAuthor, style: "coverAuthor", margin: [0, layout.ornaments ? 40 : 60, 0, 0] });
   }
   content.push({ text: "", pageBreak: "after" });
 
   const year = new Date().getFullYear();
   if (layout.copyrightPage) {
-    content.push({ text: title || "Sans titre", style: "copyrightTitle", margin: [0, Math.round(pageH * 0.45), 0, 0] });
+    content.push({ text: safeTitle, style: "copyrightTitle", margin: [0, Math.round(pageH * 0.45), 0, 0] });
     content.push({
-      text: copyrightNotice(author, year),
+      text: sanitizeExportText(copyrightNotice(safeAuthor, year)),
       style: "copyright",
       margin: [0, 12, 0, 0],
       pageBreak: "after",
@@ -249,33 +254,28 @@ function buildDocDefinition(opts: BuildOptions): BuiltDoc {
   const body: any[] = [];
   realChapters.forEach((ch, idx) => {
     const { title: leadTitle, rest } = extractLeadingHeading(ch.content);
-    const effectiveTitle = leadTitle || ch.title || `Chapitre ${ch.number || idx + 1}`;
+    const effectiveTitle = sanitizeExportText(leadTitle || ch.title || `Chapitre ${ch.number || idx + 1}`);
     const { label, title: shortTitle } = splitChapterHeading(effectiveTitle);
     const id = `iris-ch-${idx}`;
     const breakBefore = idx === 0 && !hasToc ? undefined : "before";
 
     // L'ancre (id) doit être portée par un nœud texte : pdfmake ignore les
     // id des conteneurs pour les renvois de page.
+    // Aucun trait horizontal sous le titre : espacement éditorial propre.
     const titleNode: any = { text: shortTitle, style: "chapterTitle", id };
     if (label) {
       body.push({
         stack: [{ text: label.toUpperCase(), style: "chapterLabel" }, titleNode],
         pageBreak: breakBefore,
-        margin: [0, layout.chapterTitleTopMargin, 0, 6],
+        margin: [0, layout.chapterTitleTopMargin, 0, layout.ornaments ? 10 : 22],
       });
     } else {
       titleNode.pageBreak = breakBefore;
-      titleNode.margin = [0, layout.chapterTitleTopMargin, 0, 6];
+      titleNode.margin = [0, layout.chapterTitleTopMargin, 0, layout.ornaments ? 10 : 22];
       body.push(titleNode);
     }
     if (layout.ornaments) {
-      body.push({ text: "❦", alignment: "center", color: accent, fontSize: 14, margin: [0, 0, 0, 24] });
-    } else {
-      const lineX = layout.chapterTitleAlignment === "center" ? (pageW - 120) / 2 - 72 : 0;
-      body.push({
-        canvas: [{ type: "line", x1: Math.max(0, lineX), y1: 0, x2: Math.max(0, lineX) + 120, y2: 0, lineWidth: 2, lineColor: accent }],
-        margin: [0, 6, 0, 20],
-      });
+      body.push({ text: "* * *", alignment: "center", color: accent, fontSize: 11, characterSpacing: 4, margin: [0, 0, 0, 20] });
     }
 
     const nodes = htmlToPdfmakeContent(rest, { onePageEach: workType === "storybook" });
@@ -336,14 +336,14 @@ function buildDocDefinition(opts: BuildOptions): BuiltDoc {
 
   if (layout.endPage) {
     content.push({ text: "Fin", style: "endMark", pageBreak: "before", margin: [0, Math.round(pageH * 0.3), 0, 0] });
-    content.push({ text: "❦", alignment: "center", color: accent, fontSize: 16, margin: [0, 18, 0, 0] });
+    content.push({ text: "* * *", alignment: "center", color: accent, fontSize: 12, characterSpacing: 4, margin: [0, 18, 0, 0] });
   }
 
   // Pages liminaires sans numéro ni titre courant. Estimation au premier
   // passage ; la vraie valeur (sommaire sur plusieurs pages) est fournie au second.
   const estimatedFront = (coverImage ? 1 : 0) + 1 + (layout.copyrightPage ? 1 : 0) + (hasToc ? 1 : 0) + 1;
   const firstBodyPage = opts.firstBodyPage ?? estimatedFront;
-  const runningTitle = (title || "").toUpperCase();
+  const runningTitle = safeTitle.toUpperCase();
 
   const pageMargins: [number, number, number, number] = isTrim
     ? compact ? [50, 58, 46, 58] : [58, 64, 54, 64]

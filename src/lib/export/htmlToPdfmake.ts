@@ -10,6 +10,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { CSS_TO_PDF_FONT } from "@/lib/export/fontRegistry";
+import { sanitizeExportText } from "@/lib/export/sanitizeExportText";
 
 type PdfNode = any;
 
@@ -60,16 +61,7 @@ export function isSummaryChapter(title: string, content: string): boolean {
 }
 
 function decodeEntities(s: string): string {
-  return s
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&rsquo;/g, "'")
-    .replace(/&laquo;/g, "«")
-    .replace(/&raquo;/g, "»");
+  return sanitizeExportText(s);
 }
 
 function normalizeColor(raw: string): string | undefined {
@@ -209,10 +201,10 @@ function isEmbeddableImage(src: string): boolean {
 }
 
 const CALLOUT_STYLES: Record<string, { bg: string; accent: string; label: string; labelColor: string }> = {
-  info: { bg: "#eff6ff", accent: "#3b82f6", label: "INFO", labelColor: "#1d4ed8" },
-  warning: { bg: "#fff7ed", accent: "#f97316", label: "ATTENTION", labelColor: "#c2410c" },
-  tip: { bg: "#f0fdf4", accent: "#22c55e", label: "CONSEIL", labelColor: "#15803d" },
-  example: { bg: "#faf5ff", accent: "#a855f7", label: "EXEMPLE", labelColor: "#7e22ce" },
+  info: { bg: "#f8fafc", accent: "#334155", label: "INFO", labelColor: "#1e293b" },
+  warning: { bg: "#f8fafc", accent: "#1f2937", label: "ATTENTION", labelColor: "#111827" },
+  tip: { bg: "#f0fdf4", accent: "#15803d", label: "CONSEIL", labelColor: "#166534" },
+  example: { bg: "#f8fafc", accent: "#475569", label: "EXEMPLE", labelColor: "#334155" },
 };
 
 function parseCallout(html: string): PdfNode {
@@ -313,19 +305,19 @@ function parseKeyFigure(html: string): PdfNode {
         text,
         bold: true,
         fontSize: 18,
-        color: "#92400e",
+        color: "#111827",
         alignment: "center",
-        fillColor: "#fef3c7",
+        fillColor: "#f8fafc",
         margin: [16, 14, 16, 14],
       }]],
     },
     layout: {
-      hLineWidth: () => 1.5,
-      vLineWidth: () => 1.5,
-      hLineColor: () => "#f59e0b",
-      vLineColor: () => "#f59e0b",
+      hLineWidth: () => 1,
+      vLineWidth: () => 1,
+      hLineColor: () => "#cbd5e1",
+      vLineColor: () => "#cbd5e1",
     },
-    margin: [80, 10, 80, 14],
+    margin: [60, 10, 60, 14],
   };
 }
 
@@ -432,8 +424,8 @@ function parsePullQuote(html: string): PdfNode {
 
 const PDF_DIVIDER_TEXT: Record<string, string> = {
   stars: "* * *",
-  ornament: "❖  ❖  ❖",
-  line: "─────────────",
+  ornament: "* * *",
+  line: "•  •  •",
   dots: "•  •  •  •  •",
 };
 

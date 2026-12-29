@@ -71,12 +71,11 @@ export const PAGE_FORMATS: PageFormatDef[] = [
 ];
 
 export const ACCENT_COLORS: { value: string; label: string }[] = [
-  { value: "#b08d57", label: "Or antique" },
   { value: "#1f2937", label: "Encre" },
+  { value: "#475569", label: "Ardoise" },
   { value: "#1e3a8a", label: "Bleu nuit" },
-  { value: "#7f1d1d", label: "Bordeaux" },
   { value: "#065f46", label: "Vert forêt" },
-  { value: "#c2410c", label: "Terre cuite" },
+  { value: "#7f1d1d", label: "Bordeaux" },
   { value: "#6d28d9", label: "Violet" },
 ];
 
