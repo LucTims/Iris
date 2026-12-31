@@ -82,7 +82,7 @@ async function fabriquer() {
   if (FORMAT === 'carrousel') {
     fs.writeFileSync(path.join(W, 'contenu.json'), JSON.stringify(C, null, 1));
     run('node', [path.join(ICI, 'carrousel.mjs'), W]);
-    const imgs = fs.readdirSync(path.join(W, 'sortie')).filter((f) => /^carrousel-\d+\.png$/.test(f)).sort();
+    const imgs = fs.readdirSync(path.join(W, 'sortie')).filter((f) => /^carrousel-\d+\.jpg$/.test(f)).sort();
     log('carrousel', imgs.length, 'images');
     return { fichiers: imgs.map((f) => [path.join(W, 'sortie', f), f]) };
   }
