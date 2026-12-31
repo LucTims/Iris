@@ -1,5 +1,5 @@
 // Carrousel « astuces » Iris (images TikTok 1080×1920) à partir du même contenu.json que la vidéo.
-// Usage : node carrousel.mjs <dossier-episode>  → sortie/carrousel-01.png … carrousel-NN.png
+// Usage : node carrousel.mjs <dossier-episode>  → sortie/carrousel-01.jpg … carrousel-NN.jpg (JPEG : TikTok refuse le PNG en publication automatique)
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -61,7 +61,7 @@ const p = await b.newPage({ viewport: { width: 1080, height: 1920 } });
 for (const [i, body] of pages.entries()) {
   await p.setContent(`<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${body}</body></html>`);
   await p.evaluate(() => document.fonts.ready);
-  await p.screenshot({ path: path.join(DIR, 'sortie', `carrousel-${String(i + 1).padStart(2, '0')}.png`) });
+  await p.screenshot({ path: path.join(DIR, 'sortie', `carrousel-${String(i + 1).padStart(2, '0')}.jpg`), type: 'jpeg', quality: 92 });
 }
 await b.close();
 console.log('OK', pages.length, 'images');
